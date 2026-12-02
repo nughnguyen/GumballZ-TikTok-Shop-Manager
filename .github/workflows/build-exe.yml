@@ -1,0 +1,57 @@
+name: Build Windows EXE
+
+# Mỗi lần push lên main là tự build file .exe Windows và đăng release mới.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Số phiên bản của bản build = 0.1.<số lần chạy workflow>, tăng dần theo
+      # từng lần push nên app cũ luôn thấy bản release mới lớn hơn bản đang chạy.
+      # Đổi version sau npm ci để không làm lệch package-lock.json.
+      - name: Set build version
+        shell: pwsh
+        run: |
+          $version = "0.1.${{ github.run_number }}"
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')" "$version"
+          echo "BUILD_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build Windows installer
+        run: npm run dist
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GumballZ-TikTok-Shop-Manager-${{ env.BUILD_VERSION }}-win-x64
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.BUILD_VERSION }}
+          name: GumballZ TikTok Shop Manager v${{ env.BUILD_VERSION }}
+          files: dist/*.exe
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
