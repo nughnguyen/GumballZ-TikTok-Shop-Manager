@@ -10,7 +10,7 @@ The activation window shows a fixed-price OCB VietQR at the top: exactly **299.0
 
 After activation, the any-amount OCB donate QR sits at the very bottom of the main window, together with support contacts (Zalo Admin 0388205003, Discord, Telegram).
 
-Trial keys: run `license-issuer/Issue-Trial-Key.cmd`, enter the customer's Machine ID, and the key works for 2 hours, then expires by itself. The app shows the remaining trial time at the top right of the main window and locks itself back to the activation screen when the trial expires (the posting schedule stops too). Entering a new key resumes normal use. The same issuer also supports other hour or day limits: `node license-issuer/issue-key.cjs <MachineID> "Customer" 0 2` (days, hours — use only one).
+Trial keys: run `license-issuer/Issue-Trial-Key.cmd` — no Machine ID needed; the key works on any machine for 2 hours, then expires by itself. The activation screen has a "Nhận key dùng thử ngay" button that opens Zalo Admin so users can ask for a trial key. The app shows the remaining trial time at the top right of the main window and locks itself back to the activation screen when the trial expires (the posting schedule stops too). Entering a new key resumes normal use. For testing the trial flow quickly, `license-issuer/Issue-Test-Key.cmd` creates a machine-free key valid for 10 minutes. The same issuer also supports other day/hour/minute limits: `node license-issuer/issue-key.cjs <MachineID> "Customer" 0 2` (days, hours, minutes — use only one; use `*` instead of a Machine ID for a machine-free trial/test key).
 
 ## Updates
 

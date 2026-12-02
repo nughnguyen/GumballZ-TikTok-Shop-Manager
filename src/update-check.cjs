@@ -67,7 +67,17 @@ async function checkForUpdate({ currentVersion, userDataDir, apiUrl = process.en
   } catch (error) {
     return { updateAvailable: false, error: `Không kết nối được máy chủ cập nhật: ${error.message}` };
   }
-  if (!response.ok) return { updateAvailable: false, error: `Máy chủ cập nhật trả về mã ${response.status}.` };
+  if (!response.ok) {
+    let detail = '';
+    try { const body = await response.json(); detail = String(body.message || ''); } catch (_e) { /* bỏ qua */ }
+    if (response.status === 403 && /rate limit/i.test(detail)) {
+      const reset = Number(response.headers.get('x-ratelimit-reset') || 0) * 1000;
+      const when = reset > Date.now() ? new Date(reset).toLocaleTimeString('vi-VN') : '';
+      return { updateAvailable: false, error: `GitHub giới hạn kiểm tra cập nhật ẩn danh (60 lần/giờ cho mỗi mạng). Thử lại sau${when ? ` ${when}` : ''}. Công khai repo thì app kiểm tra được bình thường.` };
+    }
+    if (response.status === 404) return { updateAvailable: false, error: 'Không thấy bản release — repo đang để riêng tư nên app không kiểm tra được cập nhật. Cần công khai repo (hoặc ít nhất phần Releases) thì tính năng này mới chạy.' };
+    return { updateAvailable: false, error: `Máy chủ cập nhật trả về mã ${response.status}.` };
+  }
   const release = await response.json().catch(() => null);
   const latestVersion = String((release && release.tag_name) || '').replace(/^[vV]/, '');
   if (!/^\d+\.\d+\.\d+$/.test(latestVersion)) return { updateAvailable: false, error: 'Bản release mới nhất không có số phiên bản hợp lệ.' };

@@ -23,6 +23,10 @@
   document.querySelector('#copyMachine').onclick = async () => { try { await bridge.copyMachineId(machineBox.textContent); show('Đã sao chép Machine ID.', true); } catch (error) { show(error.message); } };
   document.querySelector('#copyPayAccount').onclick = async () => { try { await bridge.copyMachineId('0388205003'); show('Đã sao chép số tài khoản OCB.', true); } catch (error) { show(error.message); } };
   document.querySelectorAll('[data-open]').forEach(button => button.onclick = () => bridge.openExternal(button.dataset.open));
+  document.querySelector('#trialBtn').onclick = async () => {
+    try { await bridge.openExternal('https://zalo.me/0388205003'); show('Đang mở Zalo — nhắn Admin để nhận key dùng thử 2 giờ (không cần gửi Machine ID).', true); }
+    catch (error) { show(error.message); }
+  };
   document.querySelector('#activate').onclick = async () => {
     const key = document.querySelector('#licenseKey').value.trim();
     if (!key) return show('Nhập key GumballZ-TT- để tiếp tục.');

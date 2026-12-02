@@ -5,7 +5,8 @@ This issuer creates keys exclusively for GumballZ TikTok Shop Manager. The key p
 - `private-key.pem` is the signing secret. Keep it private and maintain a secure backup.
 - `public-key.pem` is the verifier key; it is embedded in `src/gumballz-license.cjs`.
 - `Issue-Key.cmd` prompts for the app's `GBZ-...` Machine ID and creates a perpetual license by default.
-- Trial key (2 hours): run `Issue-Trial-Key.cmd`, enter the customer's Machine ID, and the key expires by itself after 2 hours — the app locks itself back to the activation screen when it expires, and stops scheduled posts. CLI equivalent: `node issue-key.cjs GBZ-WIN-XXXX-XXXX-XXXX-XXXX "Customer" 0 2` (4th argument is days, 5th is hours; use only one of them).
+- Trial key (2 hours, machine-free): run `Issue-Trial-Key.cmd` — no Machine ID needed; the key works on any machine for 2 hours, then expires by itself. CLI: `node issue-key.cjs "*" "Customer" 0 2`.
+- Test key (10 minutes, machine-free): run `Issue-Test-Key.cmd` — for the admin to test the trial flow (activation, countdown, auto-lock on expiry) without waiting 2 hours. CLI: `node issue-key.cjs "*" "Admin test" 0 0 10` (arguments are days, hours, minutes — use only one of them; use `*` instead of a Machine ID for a machine-free trial/test key, which must always expire).
 - Optional CLI: `node issue-key.cjs GBZ-WIN-XXXX-XXXX-XXXX-XXXX "Customer" 365`; use `0` days for perpetual.
 
 Never regenerate a keypair after issuing customer keys unless you intend to invalidate all previously issued keys and rebuild the app with a matching public key.
