@@ -54,16 +54,24 @@ function renderAccounts() {
   va.value=selectedAccountId||'';
   $('#videoAccountNote').textContent=selectedAccount()?`Đang làm việc với kênh ${accountName(selectedAccount())}.`:'Kết nối tài khoản ở tab ① trước.';
   const pending=state.settings.pendingChromeProfiles||[];
+  const entries=pending.map(p=>typeof p==='string'?{slot:p,loggedIn:false,handle:'',nickname:''}:p);
   const pb=$('#pendingProfiles');
-  if(pending.length){
+  if(entries.length){
     pb.hidden=false;
-    pb.innerHTML=`<p>Đã đăng nhập Chrome, đang chờ ủy quyền API: <b>${pending.map(esc).join(', ')}</b>. Lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm nút dưới để mở trang ủy quyền trên các hồ sơ này.</p><button id="completeAuthBtn" class="secondary" type="button">Hoàn tất ủy quyền (${pending.length})</button>`;
+    const lines=entries.map(e=>e.loggedIn
+      ? `<b>${esc(e.slot)}</b> ✓ đã đăng nhập ${esc(e.handle||e.nickname||'')}`
+      : `<b>${esc(e.slot)}</b> … đang chờ đăng nhập`).join('<br>');
+    pb.innerHTML=`<p>Đã đăng nhập Chrome, đang chờ ủy quyền API:</p><p>${lines}</p><p>Lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm nút dưới để mở trang ủy quyền trên các hồ sơ này.</p><button id="completeAuthBtn" class="secondary" type="button">Hoàn tất ủy quyền (${entries.length})</button> <button id="checkLoginBtn" class="secondary" type="button">Kiểm tra đăng nhập</button>`;
     $('#completeAuthBtn').onclick=async()=>{
       try{
         const r=await api.completePendingAuth();
         if(r && r.needsSetup){ showPage('settings'); const k=$('#appKey'); if(k) k.focus(); toast('Chưa lưu App Key/Secret — nhập key ở tab Cài đặt rồi quay lại tab ① bấm Hoàn tất ủy quyền nhé.'); return; }
         toast(typeof r==='string'?r:r.message);
       }catch(e){ toast(e.message,true); }
+    };
+    $('#checkLoginBtn').onclick=async()=>{
+      const b=$('#checkLoginBtn'); b.disabled=true;
+      try{ toast(await api.checkTiktokLogin()); await refresh(); }catch(e){ toast(e.message,true); } finally{ b.disabled=false; }
     };
   }else{ pb.hidden=true; pb.innerHTML=''; }
   const box=$('#accounts');
@@ -385,4 +393,5 @@ $('#importCsvBtn').onclick=async()=>{
   }catch(e){toast(e.message,true);}
 };
 api.onDataChanged(data=>{state=data;renderAccounts();renderJobs();renderSettings();renderProgress();});
+api.onToast(message=>{ toast(message); refresh(); });
 (async()=>{try{const cfg=await api.connectivity();$('#queueHint').textContent=`Callback cần đăng ký: ${cfg.callbackUrl}`;const dt=new Date(Date.now()+5*60*1000);dt.setMinutes(Math.ceil(dt.getMinutes()/5)*5,0,0);$('#defaultScheduleAt').value=toLocalInput(dt.getTime());await refresh();renderPicked();}catch(e){toast(e.message,true);}})();

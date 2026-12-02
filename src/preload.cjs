@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('shopManager', {
   connectCreator: () => ipcRenderer.invoke('creator:connect'),
   connectManyCreators: count => ipcRenderer.invoke('creator:connectMany', count),
   completePendingAuth: () => ipcRenderer.invoke('creator:completePendingAuth'),
+  checkTiktokLogin: () => ipcRenderer.invoke('tiktok:checkLogin'),
+  onToast: callback => ipcRenderer.on('toast:push', (_event, data) => callback(data)),
   arrangeChromeWindows: () => ipcRenderer.invoke('chrome:arrange'),
   cleanupChromeProfiles: () => ipcRenderer.invoke('chrome:cleanupProfiles'),
   openCreatorChrome: id => ipcRenderer.invoke('creator:openChrome', id),

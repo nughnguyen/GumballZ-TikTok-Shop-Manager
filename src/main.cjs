@@ -22,6 +22,7 @@ let tray = null;
 let appQuitting = false;
 const oauthStates = new Map();
 const allocatedChromeSlots = new Set();
+const loginWatchers = new Map(); // slot -> timer: theo dõi đăng nhập TikTok qua CDP
 let schedulerTimer = null;
 
 // Chỉ cho chạy 1 bản app cùng lúc: bản thứ 2 tự thoát để không tranh cổng
@@ -83,7 +84,8 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher), pendingChromeProfiles: db.settings.pendingChromeProfiles || [], browser: getBrowserExe(), callbackOk: !callbackServerError, callbackError: callbackServerError || '' }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
+function pushToast(message) { if (win && !win.isDestroyed()) win.webContents.send('toast:push', message); }
+function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher), pendingChromeProfiles: normalizePending(db.settings.pendingChromeProfiles), browser: getBrowserExe(), callbackOk: !callbackServerError, callbackError: callbackServerError || '' }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
 function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
 }
@@ -390,14 +392,182 @@ function spawnBrowser(exe, args) {
     });
   });
 }
+// --- Chrome riêng từng tài khoản, rút từ GumballZ Muse Studio ---
+// Mỗi hồ sơ Chrome (slot-N) chạy 1 cổng CDP riêng: slot-1 → 9350,
+// slot-2 → 9351... để app nối vào Chrome đang mở kiểm tra xem user đã
+// đăng nhập TikTok chưa, thay vì đoán mò.
+function slotCdpPort(slot) {
+  const n = Number(String(slot || '').replace(/^slot-/, ''));
+  return 9350 + (Number.isFinite(n) && n >= 1 ? n - 1 : 0);
+}
+// Danh sách hồ sơ chờ ủy quyền: từ v0.1.20 lưu dạng object để giữ trạng
+// thái đăng nhập do watcher phát hiện ({slot, loggedIn, handle, nickname}).
+// Chuỗi cũ ("slot-1") tự chuyển đổi khi đọc.
+function normalizePending(list) {
+  const arr = Array.isArray(list) ? list : [];
+  return arr.map(item => {
+    if (typeof item === 'string') return { slot: item, loggedIn: false, handle: '', nickname: '' };
+    if (item && typeof item.slot === 'string') return { slot: item.slot, loggedIn: Boolean(item.loggedIn), handle: String(item.handle || ''), nickname: String(item.nickname || '') };
+    return null;
+  }).filter(Boolean);
+}
+function pendingSlots(list) { return normalizePending(list).map(e => e.slot); }
+function cdpGetJson(port, pathName, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathName, timeout: timeoutMs }, res => {
+      let body = '';
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) { reject(new Error(`HTTP ${res.statusCode}`)); return; }
+        try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('CDP request timeout')); });
+    req.on('error', reject);
+  });
+}
+async function isCdpAlive(port) {
+  try { await cdpGetJson(port, '/json/version', 1500); return true; }
+  catch { return false; }
+}
+// Client CDP tối thiểu qua WebSocket (Node có sẵn global WebSocket):
+// nối vào tab đang mở, đọc cookie + chạy JS trong trang.
+class MiniCdp {
+  constructor(wsUrl) { this.wsUrl = wsUrl; this.ws = null; this.msgId = 0; this.pending = new Map(); }
+  connect(timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => { if (!done) { done = true; try { this.ws?.close(); } catch {} reject(new Error('CDP connect timeout')); } }, timeoutMs);
+      try {
+        const ws = new WebSocket(this.wsUrl);
+        this.ws = ws;
+        ws.addEventListener('open', () => { if (!done) { done = true; clearTimeout(timer); resolve(); } });
+        ws.addEventListener('message', ev => {
+          let msg; try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString()); } catch { return; }
+          if (typeof msg.id === 'number') {
+            const p = this.pending.get(msg.id);
+            if (p) { this.pending.delete(msg.id); clearTimeout(p.timer); if (msg.error) p.reject(new Error(msg.error.message || 'CDP error')); else p.resolve(msg.result || {}); }
+          }
+        });
+        ws.addEventListener('close', () => {
+          for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('CDP WebSocket closed')); }
+          this.pending.clear();
+        });
+        ws.addEventListener('error', () => { if (!done) { done = true; clearTimeout(timer); reject(new Error('CDP WebSocket error')); } });
+      } catch (e) { clearTimeout(timer); reject(e); }
+    });
+  }
+  send(method, params = {}, timeoutMs = 10000) {
+    if (!this.ws) throw new Error('CDP client is not connected');
+    const id = ++this.msgId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout on ${method}`)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try { this.ws.send(JSON.stringify({ id, method, params })); }
+      catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
+    });
+  }
+  async evaluate(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r?.exceptionDetails) throw new Error('JS Error: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text || ''));
+    return r?.result?.value;
+  }
+  close() { try { this.ws?.close(); } catch {} this.ws = null; }
+}
+const TIKTOK_SESSION_COOKIES = ['sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard', 'uid_tt', 'uid_tt_ss'];
+// Kiểm tra 1 cổng CDP: Chrome có sống không, tab TikTok đã đăng nhập chưa.
+// Không bao giờ throw — trả về trạng thái để watcher tự quyết định.
+async function checkTiktokLogin(port) {
+  try {
+    const targets = await cdpGetJson(port, '/json', 4000);
+    const list = Array.isArray(targets) ? targets : [];
+    const tab = list.find(t => t.type === 'page' && (t.url || '').includes('tiktok.com') && t.webSocketDebuggerUrl)
+      || list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!tab) return { alive: true, loggedIn: false };
+    if (typeof WebSocket === 'undefined') return { alive: true, loggedIn: false, noWs: true };
+    const cdp = new MiniCdp(tab.webSocketDebuggerUrl);
+    try {
+      await cdp.connect(8000);
+      const cookies = await cdp.send('Network.getAllCookies').catch(() => ({ cookies: [] }));
+      const session = (cookies.cookies || []).some(c => /tiktok/i.test(c.domain || '') && TIKTOK_SESSION_COOKIES.includes(c.name) && String(c.value || '').trim());
+      if (!session) return { alive: true, loggedIn: false };
+      const profile = await cdp.evaluate(`(async () => {
+        const out = { handle: '', nickname: '', avatar: '', hasLoginModal: /\\/login/i.test(location.href) || Boolean(document.querySelector('[data-e2e="login-modal"]')), url: location.href || '' };
+        try {
+          const r = await fetch('https://www.tiktok.com/passport/web/account/info/', { credentials: 'include' });
+          if (r.ok) { const j = await r.json().catch(() => null); const d = j && j.data ? j.data : null;
+            if (d) { out.handle = (d.username || d.unique_id || '').replace(/^@+/, ''); out.nickname = d.nickname || d.screen_name || ''; out.avatar = d.avatar_url || ''; } }
+        } catch (_) {}
+        return out;
+      })()`).catch(() => null);
+      const loggedIn = Boolean(profile && !profile.hasLoginModal && (profile.handle || profile.nickname || /tiktokstudio/i.test(profile.url || '')));
+      return { alive: true, loggedIn, handle: profile?.handle ? '@' + profile.handle : '', nickname: profile?.nickname || '', avatar: profile?.avatar || '' };
+    } finally { cdp.close(); }
+  } catch { return { alive: false, loggedIn: false }; }
+}
+// Theo dõi đăng nhập TikTok (rút từ Muse Studio): quét cổng CDP của slot
+// mỗi 3 giây, tối đa ~3 phút; thấy cookie phiên + tên kênh thì ghi lại
+// vào hồ sơ chờ để giao diện hiện "đã đăng nhập @handle".
+function startLoginWatcher(slot) {
+  if (loginWatchers.has(slot)) return;
+  let attempts = 0, deadTicks = 0;
+  const timer = setInterval(async () => {
+    attempts++;
+    try {
+      const status = await checkTiktokLogin(slotCdpPort(slot));
+      if (status.noWs) { stopLoginWatcher(slot); return; }
+      if (!status.alive) { deadTicks++; if (deadTicks >= 3 || attempts >= 60) stopLoginWatcher(slot); return; }
+      deadTicks = 0;
+      if (status.loggedIn) {
+        const pending = normalizePending(db.settings.pendingChromeProfiles);
+        const entry = pending.find(e => e.slot === slot);
+        if (entry) {
+          entry.loggedIn = true; entry.handle = status.handle || entry.handle; entry.nickname = status.nickname || entry.nickname;
+          db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+        }
+        stopLoginWatcher(slot);
+        pushToast(`🎉 Đã đăng nhập TikTok ${status.handle || status.nickname || slot} trên ${slot} — lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm “Hoàn tất ủy quyền” nhé.`);
+        return;
+      }
+      if (attempts >= 60) stopLoginWatcher(slot);
+    } catch { if (attempts >= 60) stopLoginWatcher(slot); }
+  }, 3000);
+  loginWatchers.set(slot, timer);
+}
+function stopLoginWatcher(slot) {
+  const timer = loginWatchers.get(slot);
+  if (timer) { clearInterval(timer); loginWatchers.delete(slot); }
+}
 async function launchChromeProfile({ slot, url, rect }) {
   const browser = getBrowserExe();
   if (!browser) { await shell.openExternal(url); return 'Không tìm thấy Chrome/Cốc Cốc trên máy, đã mở trang ủy quyền trên trình duyệt mặc định.'; }
-  const args = [`--user-data-dir=${chromeUserDataDir(slot)}`, '--no-first-run', '--no-default-browser-check'];
+  // Xóa file khóa cũ trước khi mở (rút từ Muse Studio) để không dính
+  // "Profile error occurred" vì lần mở trước đóng đột ngột.
+  const dir = chromeUserDataDir(slot);
+  fsSync.mkdirSync(dir, { recursive: true });
+  for (const lock of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try { const p = path.join(dir, lock); if (fsSync.existsSync(p)) fsSync.unlinkSync(p); } catch {}
+  }
+  const port = slotCdpPort(slot);
+  const args = [`--remote-debugging-port=${port}`, '--remote-allow-origins=*', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage'];
   if (rect) args.push(`--window-size=${rect.w},${rect.h}`, `--window-position=${rect.x},${rect.y}`);
   args.push('--new-window', url);
-  await spawnBrowser(browser.path, args);
-  return `Đã mở ${browser.name} (hồ sơ ${slot}).`;
+  const child = spawn(browser.path, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+  let exited = null;
+  child.once('error', error => { exited = error; });
+  child.once('exit', (code, signal) => { exited = new Error(`mã ${code ?? signal}`); });
+  // Chờ cổng CDP trả lời tối đa ~15s (thay vì báo thành công sau 1,2s cố
+  // định): Chrome sống thật mới tính là mở được. Kiểm tra CDP trước khi
+  // kiểm tra thoát — Chrome chuyển tab sang tiến trình đang chạy thì tiến
+  // trình mới thoát ngay nhưng CDP vẫn sống, đó không phải lỗi.
+  const started = Date.now();
+  while (Date.now() - started < 15000) {
+    if (await isCdpAlive(port)) return `Đã mở ${browser.name} (hồ sơ ${slot}, cổng CDP ${port}).`;
+    if (exited) throw new Error(`Trình duyệt đã thoát ngay sau khi mở (${exited.message}). Đường dẫn: ${browser.path}. Thử tắt hết cửa sổ trình duyệt đang chạy rồi mở lại, hoặc cài đặt lại trình duyệt.`);
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error(`Chrome đã mở nhưng không trả lời qua cổng CDP ${port} sau 15 giây (hồ sơ ${slot}). Thử tắt hết cửa sổ trình duyệt đang chạy rồi mở lại.`);
 }
 // Sắp xếp lại các cửa sổ Chrome đang mở của app: tìm tiến trình chrome.exe
 // có dòng lệnh chứa đúng thư mục hồ sơ của app, rồi dời cửa sổ chính của nó
@@ -475,6 +645,10 @@ async function startManager() {
   try {
     dbPath = path.join(app.getPath('userData'), 'manager-data.json');
     await loadDb();
+    // Mở lại app thì tiếp tục theo dõi các hồ sơ chờ chưa đăng nhập xong.
+    for (const entry of normalizePending(db.settings.pendingChromeProfiles)) {
+      if (!entry.loggedIn) startLoginWatcher(entry.slot);
+    }
     configureProxy(unprotect(db.settings.secretCipher)?.proxyUrl || '');
     startCallbackServer();
     createWindow();
@@ -630,11 +804,18 @@ ipcMain.handle('settings:save', async (_e, input) => {
 });
 ipcMain.handle('creator:connect', async () => {
   if (!db.settings.appKey || !db.settings.secretCipher) {
-    // Chưa có App Key/Secret thì không chặn: vẫn mở Chrome vào đúng trang
-    // đăng nhập TikTok để đăng nhập trước; lưu key xong bấm kết nối lại
-    // để ủy quyền API (lúc đó Chrome đã đăng nhập sẵn nên chỉ cần bấm đồng ý).
-    await openAuthorizationTab('https://www.tiktok.com/login');
-    return 'Đã mở Chrome vào trang đăng nhập TikTok. Đăng nhập tài khoản xong, lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm kết nối lại để ủy quyền API.';
+    // Chưa có App Key/Secret thì không chặn: mở Chrome với 1 hồ sơ riêng
+    // vào trang đăng nhập TikTok để đăng nhập trước (app theo dõi qua CDP
+    // và tự nhận ra khi đăng nhập xong); lưu key xong bấm kết nối lại để
+    // ủy quyền API (lúc đó Chrome đã đăng nhập sẵn nên chỉ cần bấm đồng ý).
+    const slot = allocateChromeSlot();
+    try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: singleWindowRect() }); }
+    catch (error) { throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+    const pending = normalizePending(db.settings.pendingChromeProfiles);
+    pending.push({ slot, loggedIn: false, handle: '', nickname: '' });
+    db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+    startLoginWatcher(slot);
+    return 'Đã mở Chrome vào trang đăng nhập TikTok. Đăng nhập tài khoản xong, app sẽ tự nhận ra; lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm kết nối lại để ủy quyền API.';
   }
   const state = crypto.randomBytes(24).toString('hex');
   oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: null });
@@ -661,7 +842,7 @@ async function openAuthInProfile(slot) {
 // nhập này nên chỉ cần bấm đồng ý).
 ipcMain.handle('creator:connectMany', async (_e, count) => {
   const n = Math.max(1, Math.min(10, Number(count) || 1));
-  const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
+  const pending = normalizePending(db.settings.pendingChromeProfiles);
   const opened = [];
   const rects = computeTile(n);
   if (!db.settings.appKey || !db.settings.secretCipher) {
@@ -670,13 +851,13 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
     // vô tội vạ — trước đây mỗi lần bấm lại cấp thêm slot mới nên user
     // tích cả chục hồ sơ lỗi mà tab vẫn không hiện).
     const reuse = pending.slice(0, n);
-    for (const slot of reuse) {
-      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[opened.length] }); opened.push(slot); }
-      catch (error) { throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+    for (const entry of reuse) {
+      try { await launchChromeProfile({ slot: entry.slot, url: 'https://www.tiktok.com/login', rect: rects[opened.length] }); opened.push(entry.slot); startLoginWatcher(entry.slot); }
+      catch (error) { throw new Error(`Could not open Chrome for ${entry.slot}: ${error.message}`); }
     }
     for (let i = opened.length; i < n; i++) {
       const slot = allocateChromeSlot();
-      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[i] }); opened.push(slot); added.push(slot); }
+      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[i] }); opened.push(slot); added.push({ slot, loggedIn: false, handle: '', nickname: '' }); startLoginWatcher(slot); }
       catch (error) {
         // Chỉ lưu các slot đã mở thành công; slot lỗi không được ghi vào
         // danh sách chờ (trước đây push trước khi mở nên slot lỗi vẫn hiện).
@@ -685,13 +866,13 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
       }
     }
     db.settings.pendingChromeProfiles = [...pending, ...added]; await saveDb(); sendSnapshot();
-    return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn vào trang đăng nhập TikTok (${opened.join(', ')}). Đăng nhập từng tài khoản xong, lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm “Hoàn tất ủy quyền” để app lấy token cho các tài khoản này.`;
+    return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn vào trang đăng nhập TikTok (${opened.join(', ')}). Đăng nhập từng tài khoản xong, app sẽ tự nhận ra tài khoản nào đã đăng nhập; lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm “Hoàn tất ủy quyền” để app lấy token cho các tài khoản này.`;
   }
   // Có key: dùng lại các hồ sơ đã đăng nhập trước, còn thiếu thì mở hồ sơ mới.
   // Chỉ trừ các slot khỏi danh sách chờ SAU khi mở xong (lỗi giữa chừng thì
   // danh sách giữ nguyên để bấm lại được, không mất slot).
   const reuse = pending.slice(0, n);
-  for (const slot of reuse) { await openAuthInProfile(slot); opened.push(slot); }
+  for (const entry of reuse) { await openAuthInProfile(entry.slot); opened.push(entry.slot); }
   for (let i = opened.length; i < n; i++) { const slot = allocateChromeSlot(); await openAuthInProfile(slot); opened.push(slot); }
   db.settings.pendingChromeProfiles = pending.slice(n); await saveDb(); sendSnapshot();
   return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
@@ -701,14 +882,34 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
 // tự chuyển sang tab Cài đặt và chỉ chỗ nhập key.
 ipcMain.handle('creator:completePendingAuth', async () => {
   if (!db.settings.appKey || !db.settings.secretCipher) return { needsSetup: true };
-  const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
+  const pending = normalizePending(db.settings.pendingChromeProfiles);
   if (!pending.length) return 'Không có hồ sơ Chrome nào đang chờ ủy quyền.';
-  const slots = [...pending];
+  const slots = pending.map(e => e.slot);
   for (const slot of slots) await openAuthInProfile(slot);
   // Chỉ xóa danh sách chờ sau khi mở xong tất cả (lỗi giữa chừng thì giữ
   // nguyên để bấm lại được).
   db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
   return `Đã mở trang ủy quyền TikTok Shop trên ${slots.length} hồ sơ Chrome (${slots.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app.`;
+});
+// Kiểm tra ngay xem các hồ sơ Chrome đang chờ đã đăng nhập TikTok chưa
+// (nối CDP từng slot, đọc cookie phiên + tên kênh). Không cần chờ watcher.
+ipcMain.handle('tiktok:checkLogin', async () => {
+  const pending = normalizePending(db.settings.pendingChromeProfiles);
+  if (!pending.length) return 'Chưa có hồ sơ Chrome nào đang chờ. Bấm “Kết nối nhiều kênh” trước.';
+  const loggedIn = [], waiting = [];
+  for (const entry of pending) {
+    const status = await checkTiktokLogin(slotCdpPort(entry.slot));
+    if (status.noWs) return 'Bản app này không kiểm tra được đăng nhập qua Chrome (thiếu WebSocket). Cập nhật app rồi thử lại.';
+    if (status.loggedIn) {
+      entry.loggedIn = true; entry.handle = status.handle || entry.handle; entry.nickname = status.nickname || entry.nickname;
+      loggedIn.push(status.handle || status.nickname || entry.slot);
+    } else waiting.push(entry.slot + (status.alive ? ' (Chrome đang mở, chưa đăng nhập)' : ' (Chrome chưa mở)'));
+  }
+  db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+  let msg = '';
+  if (loggedIn.length) msg += `Đã đăng nhập: ${loggedIn.join(', ')}. `;
+  if (waiting.length) msg += `Chưa đăng nhập: ${waiting.join('; ')}.`;
+  return msg || 'Không kiểm tra được.';
 });
 // Dọn dẹp hồ sơ Chrome lỗi: Chrome báo "Profile error occurred" hay mở
 // lên không hiện tab thường do hồ sơ slot bị hỏng/kẹt khóa (đóng cửa sổ
@@ -716,10 +917,11 @@ ipcMain.handle('creator:completePendingAuth', async () => {
 // chưa ủy quyền nên xóa an toàn — đăng nhập lại là xong. Hồ sơ của tài
 // khoản đã kết nối thì chỉ xóa file khóa, giữ nguyên thư mục.
 ipcMain.handle('chrome:cleanupProfiles', async () => {
-  const pending = [...(db.settings.pendingChromeProfiles || [])];
+  const pending = normalizePending(db.settings.pendingChromeProfiles);
   let removedDirs = 0, stuckDirs = 0, removedLocks = 0;
-  for (const slot of pending) {
-    try { fsSync.rmSync(chromeUserDataDir(slot), { recursive: true, force: true }); removedDirs++; allocatedChromeSlots.delete(slot); }
+  for (const entry of pending) {
+    stopLoginWatcher(entry.slot);
+    try { fsSync.rmSync(chromeUserDataDir(entry.slot), { recursive: true, force: true }); removedDirs++; allocatedChromeSlots.delete(entry.slot); }
     catch { stuckDirs++; }
   }
   const lockNames = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile'];
@@ -739,7 +941,7 @@ ipcMain.handle('chrome:cleanupProfiles', async () => {
 // Sắp xếp lại các cửa sổ Chrome đang mở của app thành lưới nhỏ gọn.
 ipcMain.handle('chrome:arrange', async () => {
   if (process.platform !== 'win32') throw new Error('Chỉ hỗ trợ sắp xếp cửa sổ Chrome trên Windows.');
-  const slots = [...new Set([...(db.settings.pendingChromeProfiles || []), ...db.accounts.map(a => a.chromeProfile).filter(Boolean)])];
+  const slots = [...new Set([...pendingSlots(db.settings.pendingChromeProfiles), ...db.accounts.map(a => a.chromeProfile).filter(Boolean)])];
   if (!slots.length) return 'Chưa có hồ sơ Chrome nào để sắp xếp. Bấm “Kết nối nhiều kênh” trước.';
   const rects = computeTile(slots.length);
   const items = slots.map((slot, i) => ({ slot, dir: chromeUserDataDir(slot), ...rects[i] }));
