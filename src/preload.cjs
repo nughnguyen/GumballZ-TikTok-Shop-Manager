@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('shopManager', {
   listProducts: id => ipcRenderer.invoke('products:list', id),
   pickVideos: () => ipcRenderer.invoke('files:pick'),
   addJobs: jobs => ipcRenderer.invoke('jobs:add', jobs),
+  importCsv: () => ipcRenderer.invoke('import:csv'),
+  getCsvTemplate: () => ipcRenderer.invoke('import:csvTemplate'),
   cancelJob: id => ipcRenderer.invoke('jobs:cancel', id),
   connectivity: () => ipcRenderer.invoke('app:connectivity'),
   onDataChanged: callback => ipcRenderer.on('data:changed', (_event, data) => callback(data)),

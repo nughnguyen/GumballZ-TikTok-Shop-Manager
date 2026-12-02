@@ -46,8 +46,25 @@ In **Thiết lập TikTok Shop**, enter an HTTP or HTTPS proxy URL such as `http
 - Multi-creator account list using TikTok Shop authorization, with disconnect support.
 - Local video job queue and schedule controls.
 - Eligible product selection per creator from the authorized creator's showcase.
+- Bulk CSV import: one video per row (video, account, caption, product, anchor title, schedule) with per-row error reporting.
 - Shoppable video upload, precheck, publish, and result polling through documented Shop APIs.
 - Bounded cross-account workers and one active job per account.
+
+## Nhập loạt bằng CSV
+
+For many satellite channels, use **Nhập loạt bằng CSV** in the bulk scheduling panel (or **Tải file mẫu CSV** to download a starter file). Each row is one video job:
+
+| Cột | Bắt buộc | Ghi chú |
+| --- | --- | --- |
+| `video` | Có | Đường dẫn file video. Đường dẫn tương đối tính từ thư mục chứa file CSV, ví dụ `videos/video1.mp4`. File phải tồn tại và không quá 100 MB. |
+| `account` | Có | Tài khoản creator: tên hiển thị trong app, Open ID, hoặc id nội bộ. |
+| `title` | Có | Caption của video. |
+| `product` | Có | Sản phẩm trong Showcase của tài khoản đó: mã sản phẩm (product id) hoặc tên sản phẩm. |
+| `anchor` | Có | Tên giỏ hàng, tối đa 29 ký tự, chỉ chữ, số và khoảng trắng. |
+| `schedule` | Không | Giờ đăng, dạng `2026-12-03 09:00` hoặc chỉ ngày `2026-12-03` (mặc định 09:00). Để trống thì đăng sau 1 phút. |
+| `ai` | Không | `1` nếu nội dung do AI tạo, mặc định `0`. |
+
+Header names accept Vietnamese aliases too (ví dụ `Tài khoản`, `Sản phẩm`, `Tên giỏ hàng`, `Giờ đăng`). Rows with errors are listed in the app with their line number and reason, while the valid rows are still created. The publish-consent checkbox must be ticked before importing, same as manual scheduling.
 
 ## API references
 

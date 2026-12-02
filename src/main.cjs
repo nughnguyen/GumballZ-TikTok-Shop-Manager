@@ -9,6 +9,7 @@ const fsSync = require('fs');
 const { TikTokShopClient } = require('./tiktok-shop-api.cjs');
 const license = require('./gumballz-license.cjs');
 const updateCheck = require('./update-check.cjs');
+const csvImport = require('./csv-import.cjs');
 const { normalizeProxyUri, configureProxy } = require('./proxy-dispatcher.cjs');
 
 const CALLBACK_PORT = 42879;
@@ -119,7 +120,73 @@ async function createQuotaLimitedPrecheck(api, accountId, job) {
   db.prechecks.push({ accountId, jobId: job.id, at: Date.now() });
   await saveDb();
   return result;
-}async function pollPrecheck(api, taskId) {
+}async function listProductsFor(account) {
+  await ensureFreshToken(account);
+  const result = await client(account).listShowcaseProducts();
+  return Array.isArray(result) ? result : (result.products || []);
+}
+// Kiểm tra + dựng 1 job từ dữ liệu đã có (dùng chung cho xếp tay và nhập CSV).
+async function buildJob(item) {
+  if (!item.consentToPublish) throw new Error('Each scheduled publish requires explicit consent.');
+  const connectedAccount = db.accounts.find(account => account.id === item.accountId);
+  if (!connectedAccount) throw new Error('Select a connected creator account for each job.');
+  if (!(connectedAccount.scopes || []).some(scope => /creator\.video\.write/i.test(scope))) throw new Error('Creator video posting scope creator.video.write is required for scheduled publishing.');
+  if (!item.filePath || !item.productId || !item.anchorTitle || !String(item.caption || '').trim()) throw new Error('Video, eligible product, anchor title, and caption are required.');
+  const videoStat = await fs.stat(String(item.filePath)).catch(() => null);
+  if (!videoStat?.isFile() || videoStat.size <= 0 || videoStat.size > 100 * 1024 * 1024) throw new Error('Each video must exist and be no larger than 100 MB.');
+  if ([...item.anchorTitle].length > 29 || /[^\p{L}\p{N}\s]/u.test(item.anchorTitle)) throw new Error('Anchor title must be 29 characters or fewer and contain only letters, numbers, or spaces.');
+  const when = Number(item.scheduledAt);
+  if (!Number.isFinite(when) || when < Date.now() - 10000) throw new Error('Choose a future schedule time.');
+  return { id: crypto.randomUUID(), accountId: item.accountId, filePath: item.filePath, filename: path.basename(item.filePath), productId: String(item.productId), productName: String(item.productName || ''), anchorTitle: String(item.anchorTitle).trim(), caption: String(item.caption).slice(0,4000), aiGenerated: Boolean(item.aiGenerated), scheduledAt: when, consentToPublish: true, status: 'scheduled', createdAt: Date.now(), updatedAt: Date.now(), message: 'Scheduled locally; keep this app open at publish time.' };
+}
+// Tài khoản trong CSV: khớp theo id nội bộ, Open ID, hoặc tên hiển thị trong app.
+function findAccount(value) {
+  const needle = String(value || '').trim();
+  if (!needle) return null;
+  const exact = db.accounts.find(account => account.id === needle || account.openId === needle);
+  if (exact) return exact;
+  const lowered = needle.toLowerCase();
+  const matches = db.accounts.filter(account => String(account.name || '').toLowerCase() === lowered || String(account.openId || '').toLowerCase() === lowered);
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) throw new Error(`Có nhiều tài khoản trùng tên "${needle}", dùng Open ID trong app để phân biệt.`);
+  return null;
+}
+function productDisplayName(product) { return product.name || product.product_name || product.title || String(product.id); }
+// Sản phẩm trong CSV: khớp mã sản phẩm trước, rồi khớp tên trong Showcase.
+function findProduct(products, value) {
+  const needle = String(value || '').trim();
+  if (!needle) return null;
+  const byId = products.find(product => String(product.id) === needle);
+  if (byId) return byId;
+  const lowered = needle.toLowerCase();
+  const matches = products.filter(product => String(productDisplayName(product)).toLowerCase() === lowered);
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) throw new Error(`Có nhiều sản phẩm trùng tên "${needle}", dùng mã sản phẩm (product id) để phân biệt.`);
+  return null;
+}
+// Chuyển 1 dòng CSV thành dữ liệu job: đường dẫn tương đối tính từ thư mục
+// chứa file CSV; giờ đăng trống thì đăng sau 1 phút; cột ai nhận 1/true/có.
+async function resolveCsvRow(values, ctx) {
+  const account = findAccount(values.account);
+  if (!account) throw new Error(`Không tìm thấy tài khoản "${values.account || ''}" (dùng tên hiển thị hoặc Open ID trong app).`);
+  if (!(account.scopes || []).some(scope => /creator\.video\.write/i.test(scope))) throw new Error(`Tài khoản "${account.name || account.openId}" chưa có quyền đăng video (creator.video.write).`);
+  const videoRaw = String(values.video || '').trim();
+  if (!videoRaw) throw new Error('Thiếu đường dẫn video.');
+  const filePath = path.isAbsolute(videoRaw) ? videoRaw : path.resolve(ctx.baseDir, videoRaw);
+  if (!values.title || !String(values.title).trim()) throw new Error('Thiếu caption.');
+  const anchorTitle = String(values.anchor || '').trim();
+  if (!anchorTitle) throw new Error('Thiếu tên giỏ hàng.');
+  let products = ctx.productCache.get(account.id);
+  if (!products) { products = await listProductsFor(account); ctx.productCache.set(account.id, products); }
+  const product = findProduct(products, values.product);
+  if (!product) throw new Error(`Không tìm thấy sản phẩm "${values.product || ''}" trong Showcase của tài khoản "${account.name || account.openId}".`);
+  let scheduledAt = csvImport.parseSchedule(values.schedule);
+  if (values.schedule && String(values.schedule).trim() && !scheduledAt) throw new Error(`Giờ đăng không hợp lệ: "${values.schedule}" (dùng dạng 2026-12-03 09:00).`);
+  if (!scheduledAt) scheduledAt = Date.now() + 60000;
+  if (scheduledAt < Date.now() - 10000) throw new Error(`Giờ đăng "${values.schedule}" đã qua, chọn giờ trong tương lai.`);
+  return { accountId: account.id, filePath, productId: String(product.id), productName: productDisplayName(product), anchorTitle, caption: String(values.title).trim(), scheduledAt, aiGenerated: ['1', 'true', 'co', 'có', 'yes'].includes(String(values.ai || '').trim().toLowerCase()), consentToPublish: true };
+}
+async function pollPrecheck(api, taskId) {
   for (let i=0; i<40; i++) {
     await new Promise(resolve => setTimeout(resolve, 2500));
     const result = await api.getPrecheck(taskId);
@@ -397,8 +464,7 @@ ipcMain.handle('creator:connect', async () => {
 ipcMain.handle('creator:disconnect', async (_e, id) => { db.accounts = db.accounts.filter(account => account.id !== id); await saveDb(); sendSnapshot(); return true; });
 ipcMain.handle('products:list', async (_e, id) => {
   const account = db.accounts.find(item => item.id === id); if (!account) throw new Error('Creator account not found.');
-  await ensureFreshToken(account); const result = await client(account).listShowcaseProducts();
-  return Array.isArray(result) ? result : (result.products || []);
+  return listProductsFor(account);
 });
 ipcMain.handle('files:pick', async () => {
   const result = await dialog.showOpenDialog(win, { title: 'Choose short videos', properties: ['openFile','multiSelections'], filters: [{ name:'Videos', extensions:['mp4','mov','mkv','webm','avi','3gp','flv','mpeg'] }] });
@@ -408,21 +474,30 @@ ipcMain.handle('jobs:add', async (_e, input) => {
   const jobs = Array.isArray(input) ? input : [];
   if (!jobs.length) throw new Error('Add at least one video job.');
   const created = [];
-  for (const item of jobs) {
-    if (!item.consentToPublish) throw new Error('Each scheduled publish requires explicit consent.');
-    const connectedAccount = db.accounts.find(account => account.id === item.accountId);
-    if (!connectedAccount) throw new Error('Select a connected creator account for each job.');
-    if (!(connectedAccount.scopes || []).some(scope => /creator\.video\.write/i.test(scope))) throw new Error('Creator video posting scope creator.video.write is required for scheduled publishing.');
-    if (!item.filePath || !item.productId || !item.anchorTitle || !String(item.caption || '').trim()) throw new Error('Video, eligible product, anchor title, and caption are required.');
-    const videoStat = await fs.stat(String(item.filePath)).catch(() => null);
-    if (!videoStat?.isFile() || videoStat.size <= 0 || videoStat.size > 100 * 1024 * 1024) throw new Error('Each video must exist and be no larger than 100 MB.');
-    if ([...item.anchorTitle].length > 29 || /[^\p{L}\p{N}\s]/u.test(item.anchorTitle)) throw new Error('Anchor title must be 29 characters or fewer and contain only letters, numbers, or spaces.');
-    const when = Number(item.scheduledAt);
-    if (!Number.isFinite(when) || when < Date.now() - 10000) throw new Error('Choose a future schedule time.');
-    const job = { id: crypto.randomUUID(), accountId: item.accountId, filePath: item.filePath, filename: path.basename(item.filePath), productId: String(item.productId), productName: String(item.productName || ''), anchorTitle: String(item.anchorTitle).trim(), caption: String(item.caption).slice(0,4000), aiGenerated: Boolean(item.aiGenerated), scheduledAt: when, consentToPublish: true, status: 'scheduled', createdAt: Date.now(), updatedAt: Date.now(), message: 'Scheduled locally; keep this app open at publish time.' };
-    db.jobs.push(job); created.push(job);
-  }
+  for (const item of jobs) { const job = await buildJob(item); db.jobs.push(job); created.push(job); }
   await saveDb(); sendSnapshot(); return created;
+});
+// Nhập loạt bằng CSV: mỗi dòng là 1 job, dòng lỗi thì báo lại chứ không dừng
+// cả file; job tạo thành công được lưu chung 1 lần rồi mới trả kết quả.
+ipcMain.handle('import:csvTemplate', () => csvImport.buildCsvTemplate());
+ipcMain.handle('import:csv', async () => {
+  const picked = await dialog.showOpenDialog(win, { title: 'Chọn file CSV nhập loạt', properties: ['openFile'], filters: [{ name: 'Tập tin CSV', extensions: ['csv'] }] });
+  if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+  const filePath = picked.filePaths[0];
+  const text = await fs.readFile(filePath, 'utf8');
+  const table = csvImport.parseCsvTable(text);
+  const ctx = { baseDir: path.dirname(filePath), productCache: new Map() };
+  const created = [];
+  const failed = [];
+  for (const row of table.rows) {
+    try {
+      const resolved = await resolveCsvRow(row.values, ctx);
+      const job = await buildJob(resolved);
+      db.jobs.push(job); created.push(job);
+    } catch (error) { failed.push({ row: row.line, reason: error.message }); }
+  }
+  await saveDb(); sendSnapshot();
+  return { canceled: false, total: table.rows.length, created: created.length, failed };
 });
 ipcMain.handle('jobs:cancel', async (_e, id) => { const job=db.jobs.find(item=>item.id===id); if (!job) return false; if (activeJobs.has(id) || job.publishAttempted) throw new Error('This job is already running or submitted and cannot be cancelled here.'); job.status='cancelled'; job.message='Cancelled by user.'; await saveDb(); sendSnapshot(); return true; });
 ipcMain.handle('app:connectivity', () => ({ callbackUrl:`http://127.0.0.1:${CALLBACK_PORT}/oauth/callback`, workers:GLOBAL_WORKERS }));

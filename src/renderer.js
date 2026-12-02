@@ -91,5 +91,23 @@ $('#queueBtn').onclick=async()=>{
   }
   try{const added=await api.addJobs(jobs);pickedFiles=[];$('#fileSummary').textContent='Chưa chọn file';await refresh();toast(`Đã xếp ${added.length} job. Video cùng tài khoản chạy tuần tự cách nhau 10 phút.`);}catch(e){toast(e.message,true);}
 };
+$('#csvTemplateBtn').onclick=async()=>{try{const text=await api.getCsvTemplate();const blob=new Blob(['\uFEFF'+text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='gumballz-csv-mau.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);toast('Đã tải file mẫu CSV.');}catch(e){toast(e.message,true);}};
+$('#importCsvBtn').onclick=async()=>{
+  if(!$('#consent').checked){toast('Tick ô xác nhận quyền sử dụng video trước khi nhập loạt bằng CSV.',true);return;}
+  try{
+    const result=await api.importCsv();
+    if(result.canceled)return;
+    await refresh();
+    const el=$('#csvResult');
+    if(result.failed.length){
+      el.hidden=false;
+      el.innerHTML=`<p>Đã tạo <b>${result.created}</b> job, <b>${result.failed.length}</b> dòng lỗi:</p><ul>${result.failed.map(f=>`<li>Dòng ${f.row}: ${esc(f.reason)}</li>`).join('')}</ul>`;
+      toast(`Đã tạo ${result.created} job, ${result.failed.length} dòng lỗi — xem chi tiết bên dưới.`,true);
+    }else{
+      el.hidden=true;
+      toast(`Đã tạo ${result.created} job từ file CSV.`);
+    }
+  }catch(e){toast(e.message,true);}
+};
 api.onDataChanged(data=>{state=data;renderAccounts();renderJobs();renderSettings();});
 (async()=>{try{const cfg=await api.connectivity();const display=`Callback cần đăng ký: ${cfg.callbackUrl}`;$('#queueHint').textContent=display;const dt=new Date(Date.now()+5*60*1000);dt.setMinutes(Math.ceil(dt.getMinutes()/5)*5,0,0);$('#scheduleAt').value=`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}T${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}`;await refresh();}catch(e){toast(e.message,true);}})();
