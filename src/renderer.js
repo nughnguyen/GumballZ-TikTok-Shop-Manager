@@ -225,10 +225,10 @@ function renderLicense(){
 }
 setInterval(renderLicense,30000);
 $('#settingsForm').onsubmit=async event=>{event.preventDefault();try{await api.saveSettings({appKey:$('#appKey').value,appSecret:$('#appSecret').value,proxyUrl:$('#proxyUrl').value,autoStart:$('#autoStart').checked});$('#appSecret').value='';$('#proxyUrl').value='';await refresh();toast('Settings saved. Proxy settings are encrypted on this device.');}catch(e){toast(e.message,true);}};
-$('#connectBtn').onclick=async()=>{try{const message=await api.connectCreator();toast(message);}catch(e){toast(e.message,true);}};
+$('#connectBtn').onclick=async()=>{try{toast(await api.connectCreator());await refresh();}catch(e){toast(e.message,true);}};
 $('#connectManyBtn').onclick=async()=>{
   const count=Math.max(1, Math.min(10, Number($('#connectManyCount').value)||1));
-  try{ toast(await api.connectManyCreators(count)); }catch(e){ toast(e.message,true); }
+  try{ toast(await api.connectManyCreators(count)); await refresh(); }catch(e){ toast(e.message,true); }
 };
 $('#arrangeChromeBtn').onclick=async()=>{ try{ toast(await api.arrangeChromeWindows()); }catch(e){ toast(e.message,true); } };
 $('#clearProxyBtn').onclick=async()=>{try{await api.saveSettings({appKey:$('#appKey').value,clearProxy:true});$('#proxyUrl').value='';await refresh();toast('Proxy removed; direct connection is active.');}catch(e){toast(e.message,true);}};
