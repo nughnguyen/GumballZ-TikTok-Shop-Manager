@@ -34,7 +34,7 @@ jobs:
           echo "BUILD_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Build Windows installer
-        run: npm run dist
+        run: npm run dist -- --publish never
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
