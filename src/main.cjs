@@ -12,7 +12,7 @@ const updateCheck = require('./update-check.cjs');
 const { normalizeProxyUri, configureProxy } = require('./proxy-dispatcher.cjs');
 
 const CALLBACK_PORT = 42879;
-const GLOBAL_WORKERS = 2;
+const GLOBAL_WORKERS = 10;
 const TICK_MS = 3000;
 let win, activationWindow, callbackServer, db, dbPath;
 let tray = null;
