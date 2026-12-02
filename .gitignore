@@ -1,0 +1,6 @@
+﻿# Local account data, package output, and OS-specific files
+node_modules/
+dist/
+*.log
+license-issuer/private-key.pem
+license-issuer/public-key.pem

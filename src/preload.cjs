@@ -1,0 +1,20 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('shopManager', {
+  getSnapshot: () => ipcRenderer.invoke('snapshot:get'),
+  saveSettings: values => ipcRenderer.invoke('settings:save', values),
+  connectCreator: () => ipcRenderer.invoke('creator:connect'),
+  disconnectCreator: id => ipcRenderer.invoke('creator:disconnect', id),
+  listProducts: id => ipcRenderer.invoke('products:list', id),
+  pickVideos: () => ipcRenderer.invoke('files:pick'),
+  addJobs: jobs => ipcRenderer.invoke('jobs:add', jobs),
+  cancelJob: id => ipcRenderer.invoke('jobs:cancel', id),
+  connectivity: () => ipcRenderer.invoke('app:connectivity'),
+  onDataChanged: callback => ipcRenderer.on('data:changed', (_event, data) => callback(data)),
+  getMachineId: () => ipcRenderer.invoke('license:machine-id'),
+  getLicenseStatus: () => ipcRenderer.invoke('license:status'),
+  activateLicense: key => ipcRenderer.invoke('license:activate', key),
+  purchaseLicense: () => ipcRenderer.invoke('license:purchase'),
+  copyMachineId: value => ipcRenderer.invoke('license:copy-machine-id', value),
+  openExternal: url => ipcRenderer.invoke('external:open', url)
+});

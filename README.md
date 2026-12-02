@@ -1,0 +1,52 @@
+﻿# GumballZ TikTok Shop Manager
+
+Standalone desktop app for creator-authorized TikTok Shop shoppable video management. This project is separate from Muse AI Studio and uses its own GumballZ license signing key.
+
+## Activation and donation
+
+The app accepts only machine-bound `GumballZ-TT-` keys signed by this app's separate Ed25519 private key. Keys beginning `GumballZ-` from the Muse AI Studio `clean-source` are rejected, and this app's keys are rejected by Muse AI Studio. The app embeds only its unique public key. Use `license-issuer/Issue-Key.cmd` to issue a key for the displayed Machine ID. Keep `license-issuer/private-key.pem` private and backed up; it is excluded from installer contents and ignored by Git.
+
+The activation window and main app include the OCB donate QR. The recipient can enter any donation amount.
+## Current status
+
+The source tree is being built around TikTok Shop Partner APIs, not browser automation. The recovered Muse source has a TikTok Studio DOM-automation flow; this app does not use it. Live use requires your own TikTok Shop Partner Center app with Creator authorization and approved video/product scopes. Do not paste `app_secret` or access tokens into chat or source files.
+
+The app's scheduler is local: it must remain open and online at the scheduled time. Publishing uses the Shop shoppable-video flow (upload -> precheck -> publish -> status). Per-account jobs are serialized, global concurrency is bounded, and TikTok quotas/errors stop retry loops. Every scheduled job records the user's explicit publish consent.
+
+## Setup
+
+1. Create/approve a TikTok Shop Partner Center app for Creator authorization and Shoppable Video APIs in the account's market.
+2. Configure the app's creator redirect URL to `http://127.0.0.1:42879/oauth/callback`.
+3. Install Node.js 22+, then run `npm install` and `npm start`.
+4. Enter the Partner Center App Key and App Secret in the app's settings. The desktop stores secrets encrypted with Electron safeStorage on this Windows user profile.
+5. Connect each creator account using TikTok Shop's authorization page. The app checks `user_type` and granted scopes before enabling video features.
+
+## Optional proxy
+
+In **Thiết lập TikTok Shop**, enter an HTTP or HTTPS proxy URL such as `http://user:password@proxy.example:8080`, then save. Proxy credentials are encrypted with the App Secret using Electron `safeStorage`. Leave the field empty to keep the saved proxy; use **Gỡ proxy** to switch back to direct API connections. API calls, token exchange, and token refresh use this proxy. The Chrome authorization tab uses Chrome/Windows' own proxy settings. SOCKS proxies are not supported by this UI.
+
+## Features in this initial source
+
+- Multi-creator account list using TikTok Shop authorization, with disconnect support.
+- Local video job queue and schedule controls.
+- Eligible product selection per creator from the authorized creator's showcase.
+- Shoppable video upload, precheck, publish, and result polling through documented Shop APIs.
+- Bounded cross-account workers and one active job per account.
+
+## API references
+
+- [TikTok Shop Shoppable Video integration](https://partner.tiktokshop.com/docv2/page/ng0l9170)
+- [Creator authorization and scopes](https://partner.tiktokshop.com/docv2/page/creator-authorization-guide)
+- [TikTok Shop common API parameters](https://partner.tiktokshop.com/docv2/page/common-parameters)
+
+## Important limits
+
+TikTok controls which apps/scopes/markets are approved. The app cannot grant itself API access. The Partner Center API schema/version can change; current source pins documented endpoint versions and should be checked against the app's approved API reference before production. Shoppable-video quotas and eligibility are enforced by TikTok. The app will not use login passwords, scrape private endpoints, solve CAPTCHA, or try to evade quotas.
+## Source-only repository notes
+
+This export includes the app source, static assets, package manifests, run/build scripts, and license issuer code. It excludes `.exe` installers, `node_modules`, `dist/`, and signing `.pem` files.
+
+Requires Windows and Node.js 22 or newer. Run `Run-Manager.cmd` to install dependencies and start the app, or `Build-Manager.cmd` to create an installer in `dist/`.
+
+The existing `private-key.pem` is deliberately not included. Restore it from your secure backup to `license-issuer/private-key.pem` when issuing keys for this embedded public key. Do not run `license-issuer/init-keys.cjs` for an app already in use: it replaces the embedded public key and breaks compatibility with existing keys unless the server and every app build are updated together. Never commit `.pem` files.
+

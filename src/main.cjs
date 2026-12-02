@@ -1,0 +1,311 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, clipboard } = require('electron');
+const http = require('http');
+const fs = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const fsSync = require('fs');
+const { TikTokShopClient } = require('./tiktok-shop-api.cjs');
+const license = require('./gumballz-license.cjs');
+const { normalizeProxyUri, configureProxy } = require('./proxy-dispatcher.cjs');
+
+const CALLBACK_PORT = 42879;
+const GLOBAL_WORKERS = 2;
+const TICK_MS = 3000;
+let win, activationWindow, callbackServer, db, dbPath;
+const oauthStates = new Map();
+let schedulerTimer = null;
+let managerStarted = false;
+let saveChain = Promise.resolve();
+const activeJobs = new Set();
+const activeAccounts = new Set();
+
+function protect(value) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows credential encryption is unavailable; refusing to save TikTok credentials.');
+  return safeStorage.encryptString(JSON.stringify(value)).toString('base64');
+}
+function unprotect(value) {
+  if (!value || !safeStorage.isEncryptionAvailable()) return null;
+  return JSON.parse(safeStorage.decryptString(Buffer.from(value, 'base64')));
+}
+async function saveDb() {
+  const snapshot = JSON.stringify(db, null, 2);
+  saveChain = saveChain.then(async () => {
+    const temp = dbPath + '.tmp';
+    await fs.writeFile(temp, snapshot, 'utf8');
+    await fs.rename(temp, dbPath);
+  });
+  return saveChain;
+}
+async function loadDb() {
+  try { db = JSON.parse(await fs.readFile(dbPath, 'utf8')); }
+  catch { db = { settings: {}, accounts: [], jobs: [] }; }
+  db.settings ||= {}; db.accounts ||= []; db.jobs ||= []; db.prechecks ||= [];
+  for (const job of db.jobs) if (['uploading','prechecking','publishing'].includes(job.status)) { job.status = job.publishAttempted ? 'needs_review' : 'paused'; job.message = 'App closed while this task was running; inspect TikTok Shop before retrying.'; }
+  await saveDb();
+}
+function safeAccount(account) { return { id: account.id, openId: account.openId, name: account.name || account.openId, scopes: account.scopes || [], connectedAt: account.connectedAt, status: account.status || 'connected' }; }
+function apiFor(account) {
+  const settings = db.settings;
+  const token = unprotect(account.tokenCipher);
+  const secret = unprotect(settings.secretCipher);
+  if (!settings.appKey || !secret?.appSecret || !token?.access_token) throw new Error('Set the TikTok Shop App Key/Secret and connect a creator account first.');
+  return { client: new TikTokShopClient({ appKey: settings.appKey, appSecret: secret.appSecret, accessToken: token.access_token }), token };
+}
+async function persistToken(account, token) { account.tokenCipher = protect(token); account.scopes = token.granted_scopes || account.scopes || []; account.tokenExpiresAt = Date.now() + Number(token.access_token_expire_in || 86400) * 1000; await saveDb(); }
+async function ensureFreshToken(account) {
+  const { token } = apiFor(account);
+  if (account.tokenExpiresAt && Date.now() < account.tokenExpiresAt - 60000) return;
+  const secret = unprotect(db.settings.secretCipher)?.appSecret;
+  const refreshed = await TikTokShopClient.refreshToken(db.settings.appKey, secret, token.refresh_token);
+  await persistToken(account, { ...token, ...refreshed });
+}
+function client(account) { return apiFor(account).client; }
+function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
+function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
+function snapshot() { return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled) }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)) }; }
+async function createQuotaLimitedPrecheck(api, accountId, job) {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  db.prechecks = db.prechecks.filter(record => Number(record.at) >= cutoff);
+  const used = db.prechecks.filter(record => record.accountId === accountId).length;
+  if (used >= 50) throw new Error('Creator reached the app safety cap of 50 prechecks in the last 24 hours. Retry after quota refresh.');
+  const result = await api.createPrecheck(job.fileId, job.productId, job.anchorTitle);
+  db.prechecks.push({ accountId, jobId: job.id, at: Date.now() });
+  await saveDb();
+  return result;
+}async function pollPrecheck(api, taskId) {
+  for (let i=0; i<40; i++) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const result = await api.getPrecheck(taskId);
+    const task = result.precheck_task || result.task || {};
+    if (task.result === 'SUCCESS') return task;
+    if (task.result === 'FAIL') throw new Error((task.issues || []).map(issue => `${issue.risk || 'Policy'}: ${issue.suggestions || ''}`).join('\n') || 'TikTok Shop precheck rejected the video.');
+  }
+  throw new Error('Precheck is still processing; check the job later before retrying.');
+}
+async function publishJob(job) {
+  const account = db.accounts.find(item => item.id === job.accountId);
+  if (!account) throw new Error('Creator account is disconnected.');
+  await ensureFreshToken(account);
+  const api = client(account);
+  updateJob(job.id, { status: 'uploading', message: 'Uploading video through TikTok Shop API…' });
+  const fileId = await api.uploadVideo(job.filePath);
+  updateJob(job.id, { status: 'prechecking', fileId, message: 'Checking shoppable video and product anchor…' });
+  job.fileId = fileId;
+  const precheck = await createQuotaLimitedPrecheck(api, account.id, job);
+  const taskId = precheck.precheck?.task_id || precheck.task_id;
+  if (!taskId) throw new Error('Precheck response did not contain a task ID.');
+  await pollPrecheck(api, taskId);
+  updateJob(job.id, { status: 'publishing', precheckTaskId: taskId, publishAttempted: true, message: 'Publishing after successful precheck…' });
+  const result = await api.publish(fileId, job.caption, job.productId, job.anchorTitle, job.aiGenerated);
+  const videoId = result.video?.id || result.id;
+  if (!videoId) throw new Error('Publish response did not contain a video ID; inspect the TikTok Shop account before retrying.');
+  updateJob(job.id, { status: 'processing', videoId, quota: result.video?.quota || '', message: 'Submitted. Waiting for TikTok Shop status…' });
+}
+async function tick() {
+  // Status checks are read-only; never resubmit a publish request on timeout.
+  for (const job of db.jobs.filter(item => item.status === 'processing' && item.videoId && Date.now() - Number(item.lastStatusAt || 0) > 15000)) {
+    const account = db.accounts.find(item => item.id === job.accountId);
+    if (!account) continue;
+    try {
+      await ensureFreshToken(account);
+      const result = await client(account).getVideoStatus(job.videoId);
+      const video = result.video || {};
+      const status = String(video.post_status || '').toUpperCase();
+      if (status === 'SUCCESS') updateJob(job.id, { status: 'published', message: 'Published successfully.', lastStatusAt: Date.now(), postedAt: video.post_time ? Number(video.post_time) * 1000 : Date.now() });
+      else if (status === 'FAIL') updateJob(job.id, { status: 'failed', message: 'TikTok Shop reports a publish failure. Create a new job after reviewing the reason in Partner Center.', lastStatusAt: Date.now() });
+      else updateJob(job.id, { lastStatusAt: Date.now(), message: 'TikTok Shop is still processing.' });
+    } catch (error) { updateJob(job.id, { lastStatusAt: Date.now(), message: error.message }); }
+  }
+  const due = db.jobs.filter(job => job.status === 'scheduled' && Number(job.scheduledAt) <= Date.now() && job.consentToPublish === true).sort((a,b)=>Number(a.scheduledAt)-Number(b.scheduledAt));
+  for (const job of due) {
+    if (activeJobs.size >= GLOBAL_WORKERS) break;
+    if (activeAccounts.has(job.accountId)) continue;
+    activeJobs.add(job.id); activeAccounts.add(job.accountId);
+    publishJob(job).catch(error => updateJob(job.id, { status: job.publishAttempted ? 'needs_review' : 'failed', message: error.message })).finally(() => { activeJobs.delete(job.id); activeAccounts.delete(job.accountId); });
+  }
+}
+function startCallbackServer() {
+  callbackServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${CALLBACK_PORT}`);
+    if (url.pathname !== '/oauth/callback') { res.writeHead(404); return res.end('Not found'); }
+    const state = url.searchParams.get('state') || '';
+    const issuedAt = oauthStates.get(state);
+    if (!issuedAt || Date.now() - issuedAt > 10 * 60 * 1000) { oauthStates.delete(state); res.writeHead(400, { 'content-type':'text/plain; charset=utf-8' }); return res.end('Invalid or expired authorization state. You may close this page and try again.'); }
+    oauthStates.delete(state);
+    const code = url.searchParams.get('code');
+    try {
+      const secret = unprotect(db.settings.secretCipher)?.appSecret;
+      if (!db.settings.appKey || !secret || !code) throw new Error(url.searchParams.get('error_description') || 'Authorization callback did not include a code.');
+      const token = await TikTokShopClient.exchangeCode(db.settings.appKey, secret, code);
+      const scopes = Array.isArray(token.granted_scopes) ? token.granted_scopes : String(token.granted_scopes || '').split(/[ ,]+/).filter(Boolean);
+      if (!scopes.some(scope => /creator\.(?:video\.write|showcase\.read)/i.test(scope))) throw new Error('Creator authorization is missing creator.video.write or creator.showcase.read. Reauthorize with the required Partner Center scopes.');
+      token.granted_scopes = scopes;
+      const id = String(token.open_id || crypto.randomUUID());
+      let account = db.accounts.find(item => item.openId === id);
+      if (!account) { account = { id: crypto.randomUUID(), openId: id, name: id, connectedAt: Date.now(), status: 'connected' }; db.accounts.push(account); }
+      await persistToken(account, token);
+      res.writeHead(200, { 'content-type':'text/html; charset=utf-8' }); res.end('<h2>Tài khoản TikTok Shop đã kết nối.</h2><p>Thông tin đăng nhập đã được lưu an toàn trong GumballZ TikTok Shop Manager. Bạn có thể quay lại ứng dụng.</p>');
+      sendSnapshot();
+    } catch (error) { res.writeHead(400, { 'content-type':'text/html; charset=utf-8' }); res.end(`<h2>Authorization failed</h2><p>${String(error.message).replace(/[<>]/g,'')}</p>`); }
+  });
+  callbackServer.listen(CALLBACK_PORT, '127.0.0.1');
+}
+async function openAuthorizationTab(url) {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe')
+    ].filter(Boolean);
+    const chrome = candidates.find(candidate => fsSync.existsSync(candidate));
+    if (chrome) {
+      await new Promise((resolve, reject) => {
+        const child = spawn(chrome, ['--new-tab', url], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.once('error', reject);
+        child.once('spawn', resolve);
+        child.unref();
+      });
+      return 'Đã mở tab đăng nhập/ủy quyền TikTok Shop trong Chrome. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
+    }
+  }
+  await shell.openExternal(url);
+  return 'Đã mở trang đăng nhập/ủy quyền TikTok Shop trong trình duyệt mặc định. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
+}
+function createActivationWindow() {
+  if (activationWindow && !activationWindow.isDestroyed()) { activationWindow.focus(); return; }
+  activationWindow = new BrowserWindow({ width: 620, height: 900, minWidth: 520, minHeight: 720, resizable: true, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  activationWindow.loadFile(path.join(__dirname, 'activation.html'));
+  activationWindow.once('ready-to-show', () => activationWindow.show());
+  activationWindow.on('closed', () => { activationWindow = null; });
+}
+async function startManager() {
+  if (managerStarted) return;
+  managerStarted = true;
+  try {
+    dbPath = path.join(app.getPath('userData'), 'manager-data.json');
+    await loadDb();
+    configureProxy(unprotect(db.settings.secretCipher)?.proxyUrl || '');
+    startCallbackServer();
+    createWindow();
+    schedulerTimer = setInterval(() => tick().catch(console.error), TICK_MS);
+  } catch (error) { managerStarted = false; throw error; }
+}function createWindow() {
+  win = new BrowserWindow({ width: 1360, height: 900, minWidth: 1020, minHeight: 700, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win.loadFile(path.join(__dirname, 'index.html'));
+  win.once('ready-to-show', () => win.show());
+}
+
+ipcMain.handle('snapshot:get', () => snapshot());
+ipcMain.handle('settings:save', async (_e, input) => {
+  const appKey = String(input?.appKey || '').trim();
+  const appSecret = String(input?.appSecret || '').trim();
+  if (!appKey) throw new Error('App Key is required.');
+  const existing = unprotect(db.settings.secretCipher) || {};
+  const inputProxy = String(input?.proxyUrl || '').trim();
+  const proxyUrl = input?.clearProxy ? '' : (inputProxy ? normalizeProxyUri(inputProxy) : (existing.proxyUrl || ''));
+  const savedSecret = appSecret || existing.appSecret || '';
+  if (proxyUrl && !savedSecret) throw new Error('Enter and save the Partner Center App Secret before saving proxy settings.');
+  db.settings.appKey = appKey;
+  if (savedSecret && (appSecret || inputProxy || input?.clearProxy)) db.settings.secretCipher = protect({ appSecret: savedSecret, proxyUrl });
+  if (input?.clearProxy && !savedSecret) db.settings.secretCipher = '';
+  db.settings.proxyEnabled = Boolean(proxyUrl);
+  configureProxy(proxyUrl);
+  await saveDb(); sendSnapshot(); return snapshot().settings;
+});
+ipcMain.handle('creator:connect', async () => {
+  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Save your Partner Center App Key and App Secret first.');
+  const state = crypto.randomBytes(24).toString('hex');
+  oauthStates.set(state, Date.now());
+  const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
+  auth.searchParams.set('app_key', db.settings.appKey); auth.searchParams.set('state', state);
+  try { return await openAuthorizationTab(auth.toString()); }
+  catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome or the default browser: ${error.message}`); }
+});
+ipcMain.handle('creator:disconnect', async (_e, id) => { db.accounts = db.accounts.filter(account => account.id !== id); await saveDb(); sendSnapshot(); return true; });
+ipcMain.handle('products:list', async (_e, id) => {
+  const account = db.accounts.find(item => item.id === id); if (!account) throw new Error('Creator account not found.');
+  await ensureFreshToken(account); const result = await client(account).listShowcaseProducts();
+  return Array.isArray(result) ? result : (result.products || []);
+});
+ipcMain.handle('files:pick', async () => {
+  const result = await dialog.showOpenDialog(win, { title: 'Choose short videos', properties: ['openFile','multiSelections'], filters: [{ name:'Videos', extensions:['mp4','mov','mkv','webm','avi','3gp','flv','mpeg'] }] });
+  return result.canceled ? [] : result.filePaths;
+});
+ipcMain.handle('jobs:add', async (_e, input) => {
+  const jobs = Array.isArray(input) ? input : [];
+  if (!jobs.length) throw new Error('Add at least one video job.');
+  const created = [];
+  for (const item of jobs) {
+    if (!item.consentToPublish) throw new Error('Each scheduled publish requires explicit consent.');
+    const connectedAccount = db.accounts.find(account => account.id === item.accountId);
+    if (!connectedAccount) throw new Error('Select a connected creator account for each job.');
+    if (!(connectedAccount.scopes || []).some(scope => /creator\.video\.write/i.test(scope))) throw new Error('Creator video posting scope creator.video.write is required for scheduled publishing.');
+    if (!item.filePath || !item.productId || !item.anchorTitle || !String(item.caption || '').trim()) throw new Error('Video, eligible product, anchor title, and caption are required.');
+    const videoStat = await fs.stat(String(item.filePath)).catch(() => null);
+    if (!videoStat?.isFile() || videoStat.size <= 0 || videoStat.size > 100 * 1024 * 1024) throw new Error('Each video must exist and be no larger than 100 MB.');
+    if ([...item.anchorTitle].length > 29 || /[^\p{L}\p{N}\s]/u.test(item.anchorTitle)) throw new Error('Anchor title must be 29 characters or fewer and contain only letters, numbers, or spaces.');
+    const when = Number(item.scheduledAt);
+    if (!Number.isFinite(when) || when < Date.now() - 10000) throw new Error('Choose a future schedule time.');
+    const job = { id: crypto.randomUUID(), accountId: item.accountId, filePath: item.filePath, filename: path.basename(item.filePath), productId: String(item.productId), productName: String(item.productName || ''), anchorTitle: String(item.anchorTitle).trim(), caption: String(item.caption).slice(0,4000), aiGenerated: Boolean(item.aiGenerated), scheduledAt: when, consentToPublish: true, status: 'scheduled', createdAt: Date.now(), updatedAt: Date.now(), message: 'Scheduled locally; keep this app open at publish time.' };
+    db.jobs.push(job); created.push(job);
+  }
+  await saveDb(); sendSnapshot(); return created;
+});
+ipcMain.handle('jobs:cancel', async (_e, id) => { const job=db.jobs.find(item=>item.id===id); if (!job) return false; if (activeJobs.has(id) || job.publishAttempted) throw new Error('This job is already running or submitted and cannot be cancelled here.'); job.status='cancelled'; job.message='Cancelled by user.'; await saveDb(); sendSnapshot(); return true; });
+ipcMain.handle('app:connectivity', () => ({ callbackUrl:`http://127.0.0.1:${CALLBACK_PORT}/oauth/callback`, workers:GLOBAL_WORKERS }));
+ipcMain.handle('license:machine-id', () => ({ machineId: license.getMachineId() }));
+ipcMain.handle('license:status', () => license.checkSavedLicense(app.getPath('userData')));
+ipcMain.handle('license:activate', async (_event, key) => {
+  const result = license.activateAndSaveLicense(app.getPath('userData'), String(key || '').trim());
+  if (result.valid) {
+    try { await startManager(); if (activationWindow && !activationWindow.isDestroyed()) activationWindow.close(); }
+    catch (error) { return { valid: false, reason: `License accepted, but the manager could not start: ${error.message}` }; }
+  }
+  return { valid: Boolean(result.valid), reason: result.reason || '', plan: result.plan || '' };
+});
+ipcMain.handle('license:purchase', async () => {
+  const siteUrl = String(process.env.GUMBALLZ_WEBSITE_URL || 'https://gumballzhub.vercel.app').replace(/\/+$/, '');
+  const created = await fetch(`${siteUrl}/api/app-licenses/orders`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ productId: 'gumballz-tiktok-shop-manager', machineId: license.getMachineId() }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const order = await created.json().catch(() => null);
+  if (!created.ok || !order?.success || !order.id || !order.activationToken || !order.paymentUrl) throw new Error(order?.error || 'Could not create the activation order.');
+  const checkout = new URL(order.paymentUrl, siteUrl);
+  if (checkout.origin !== new URL(siteUrl).origin) throw new Error('The checkout URL is not on the configured GumballZ website.');
+  await shell.openExternal(checkout.toString());
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    const response = await fetch(`${siteUrl}/api/app-licenses/status?id=${encodeURIComponent(order.id)}`, {
+      headers: { 'x-activation-token': order.activationToken },
+      cache: 'no-store', signal: AbortSignal.timeout(15000),
+    });
+    const status = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(status?.error || 'Could not check the license payment.');
+    if (status?.status === 'success' && typeof status.key === 'string') {
+      const result = license.activateAndSaveLicense(app.getPath('userData'), status.key);
+      if (!result.valid) throw new Error(result.reason || 'The server returned a license this app could not validate.');
+      await startManager();
+      if (activationWindow && !activationWindow.isDestroyed()) activationWindow.close();
+      return { valid: true };
+    }
+    if (status?.status === 'late_payment' || status?.status === 'failed') throw new Error('This order expired or failed. Create a new order after checking the bank transfer.');
+  }
+  throw new Error('Payment has not been confirmed yet. If you already transferred, wait briefly and try opening the app again.');
+});
+ipcMain.handle('license:copy-machine-id', (_event, value) => { clipboard.writeText(String(value || license.getMachineId())); return true; });
+ipcMain.handle('external:open', async (_event, value) => {
+  const allowed = new Set(['https://zalo.me/0388205003','https://dsc.gg/gumballz','https://t.me/+EkTeXM7l96hiNjI1']);
+  if (!allowed.has(String(value))) throw new Error('External link is not on the support allowlist.');
+  await shell.openExternal(String(value)); return true;
+});
+app.whenReady().then(async () => {
+  if (license.checkSavedLicense(app.getPath('userData')).valid) await startManager();
+  else createActivationWindow();
+});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', () => { if (schedulerTimer) clearInterval(schedulerTimer); if (callbackServer) callbackServer.close(); });
