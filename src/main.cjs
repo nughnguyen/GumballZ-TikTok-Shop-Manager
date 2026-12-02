@@ -612,8 +612,10 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
   return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
 });
 // Hoàn tất ủy quyền cho các hồ sơ Chrome đã đăng nhập TikTok trước đó.
+// Chưa lưu key thì KHÔNG báo lỗi đỏ nữa: trả về needsSetup để giao diện
+// tự chuyển sang tab Cài đặt và chỉ chỗ nhập key.
 ipcMain.handle('creator:completePendingAuth', async () => {
-  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Lưu App Key/Secret ở tab ⑤ Cài đặt trước, rồi bấm Hoàn tất ủy quyền.');
+  if (!db.settings.appKey || !db.settings.secretCipher) return { needsSetup: true };
   const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
   if (!pending.length) return 'Không có hồ sơ Chrome nào đang chờ ủy quyền.';
   const slots = [...pending];

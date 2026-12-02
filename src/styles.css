@@ -14,6 +14,11 @@ footer{padding:24px 0;color:#8398a5;font-size:11px;display:flex;justify-content:
 .pending-box{border:1px solid #e3c98a;background:#fdf8ec;border-radius:10px;padding:12px 14px;font-size:12px;color:#6d5a1f;margin-bottom:12px}
 .pending-box p{margin:0 0 10px}
 .pending-box b{color:#4d3f12}
+.guide-box{border:1px solid #bdd2dd;background:#eef4f8;border-radius:10px;padding:12px 14px;font-size:12px;color:#36566c;margin-bottom:12px}
+.guide-box ol{margin:8px 0 8px 18px;padding:0}
+.guide-box li{margin:4px 0}
+.guide-box p{margin:8px 0}
+.guide-box code{font-size:11px;background:#dde8ef;border-radius:4px;padding:1px 4px}
 .settings-card{margin-bottom:16px}
 .account-row{cursor:pointer}
 .account-row.selected{border-color:#286fa5;background:#e8f1f7}

@@ -58,7 +58,13 @@ function renderAccounts() {
   if(pending.length){
     pb.hidden=false;
     pb.innerHTML=`<p>Đã đăng nhập Chrome, đang chờ ủy quyền API: <b>${pending.map(esc).join(', ')}</b>. Lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm nút dưới để mở trang ủy quyền trên các hồ sơ này.</p><button id="completeAuthBtn" class="secondary" type="button">Hoàn tất ủy quyền (${pending.length})</button>`;
-    $('#completeAuthBtn').onclick=async()=>{ try{ toast(await api.completePendingAuth()); }catch(e){ toast(e.message,true); } };
+    $('#completeAuthBtn').onclick=async()=>{
+      try{
+        const r=await api.completePendingAuth();
+        if(r && r.needsSetup){ showPage('settings'); const k=$('#appKey'); if(k) k.focus(); toast('Chưa lưu App Key/Secret — nhập key ở tab Cài đặt rồi quay lại tab ① bấm Hoàn tất ủy quyền nhé.'); return; }
+        toast(typeof r==='string'?r:r.message);
+      }catch(e){ toast(e.message,true); }
+    };
   }else{ pb.hidden=true; pb.innerHTML=''; }
   const box=$('#accounts');
   const allRow=`<div class="account-row ${selectedAccountId===null?'selected':''}" data-select-account=""><div class="account-meta"><div class="avatar">✦</div><div><div class="account-id">Tất cả tài khoản</div><small>Xem toàn bộ video</small></div></div></div>`;
