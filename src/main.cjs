@@ -72,7 +72,7 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher) }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
+function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher), pendingChromeProfiles: db.settings.pendingChromeProfiles || [] }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
 function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
 }
@@ -480,7 +480,13 @@ ipcMain.handle('settings:save', async (_e, input) => {
   await saveDb(); sendSnapshot(); return snapshot().settings;
 });
 ipcMain.handle('creator:connect', async () => {
-  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Save your Partner Center App Key and App Secret first.');
+  if (!db.settings.appKey || !db.settings.secretCipher) {
+    // Chưa có App Key/Secret thì không chặn: vẫn mở Chrome vào đúng trang
+    // đăng nhập TikTok để đăng nhập trước; lưu key xong bấm kết nối lại
+    // để ủy quyền API (lúc đó Chrome đã đăng nhập sẵn nên chỉ cần bấm đồng ý).
+    await openAuthorizationTab('https://www.tiktok.com/login');
+    return 'Đã mở Chrome vào trang đăng nhập TikTok. Đăng nhập tài khoản xong, lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm kết nối lại để ủy quyền API.';
+  }
   const state = crypto.randomBytes(24).toString('hex');
   oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: null });
   const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
@@ -488,23 +494,52 @@ ipcMain.handle('creator:connect', async () => {
   try { return await openAuthorizationTab(auth.toString()); }
   catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome or the default browser: ${error.message}`); }
 });
+// Mở trang ủy quyền TikTok Shop trong 1 hồ sơ Chrome riêng; state mã hoá slot
+// để lúc callback về, app gắn đúng hồ sơ Chrome cho tài khoản.
+async function openAuthInProfile(slot) {
+  const state = `${slot}:${crypto.randomBytes(24).toString('hex')}`;
+  oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: slot });
+  const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
+  auth.searchParams.set('app_key', db.settings.appKey); auth.searchParams.set('state', state);
+  try { await launchChromeProfile({ slot, url: auth.toString() }); }
+  catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+}
 // Kết nối nhiều kênh cùng lúc: mỗi kênh mở 1 cửa sổ Chrome với hồ sơ riêng
 // (slot-1, slot-2, ...) để đăng nhập nhiều tài khoản TikTok không lẫn phiên.
-// State mã hoá slot để lúc callback về, app gắn đúng hồ sơ Chrome cho tài khoản.
+// Chưa lưu App Key/Secret thì KHÔNG báo lỗi chặn nữa: vẫn mở các tab Chrome
+// vào trang đăng nhập TikTok để đăng nhập trước, slot được lưu lại chờ ủy
+// quyền sau (lúc có key, app mở trang ủy quyền ngay trên các hồ sơ đã đăng
+// nhập này nên chỉ cần bấm đồng ý).
 ipcMain.handle('creator:connectMany', async (_e, count) => {
-  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Save your Partner Center App Key and App Secret first.');
   const n = Math.max(1, Math.min(10, Number(count) || 1));
+  const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
   const opened = [];
-  for (let i = 0; i < n; i++) {
-    const slot = allocateChromeSlot();
-    const state = `${slot}:${crypto.randomBytes(24).toString('hex')}`;
-    oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: slot });
-    const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
-    auth.searchParams.set('app_key', db.settings.appKey); auth.searchParams.set('state', state);
-    try { await launchChromeProfile({ slot, url: auth.toString() }); opened.push(slot); }
-    catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+  if (!db.settings.appKey || !db.settings.secretCipher) {
+    for (let i = 0; i < n; i++) {
+      const slot = allocateChromeSlot();
+      pending.push(slot);
+      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login' }); opened.push(slot); }
+      catch (error) { throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+    }
+    db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+    return `Đã mở ${opened.length} tab Chrome vào trang đăng nhập TikTok (${opened.join(', ')}). Đăng nhập từng tài khoản xong, lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm “Hoàn tất ủy quyền” để app lấy token cho các tài khoản này.`;
   }
-  return `Đã mở ${opened.length} cửa sổ Chrome, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Đăng nhập từng tài khoản TikTok rồi bấm ủy quyền; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
+  // Có key: dùng lại các hồ sơ đã đăng nhập trước, còn thiếu thì mở hồ sơ mới.
+  const reuse = pending.splice(0, n);
+  for (const slot of reuse) { await openAuthInProfile(slot); opened.push(slot); }
+  for (let i = opened.length; i < n; i++) { const slot = allocateChromeSlot(); await openAuthInProfile(slot); opened.push(slot); }
+  db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+  return `Đã mở ${opened.length} cửa sổ Chrome, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
+});
+// Hoàn tất ủy quyền cho các hồ sơ Chrome đã đăng nhập TikTok trước đó.
+ipcMain.handle('creator:completePendingAuth', async () => {
+  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Lưu App Key/Secret ở tab ⑤ Cài đặt trước, rồi bấm Hoàn tất ủy quyền.');
+  const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
+  if (!pending.length) return 'Không có hồ sơ Chrome nào đang chờ ủy quyền.';
+  const slots = [...pending];
+  db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
+  for (const slot of slots) await openAuthInProfile(slot);
+  return `Đã mở trang ủy quyền TikTok Shop trên ${slots.length} hồ sơ Chrome (${slots.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app.`;
 });
 // Mở Chrome đúng tài khoản đã chọn: dùng lại hồ sơ Chrome đã gắn lúc ủy quyền
 // nên TikTok mở lên đã đăng nhập đúng tài khoản đó.
@@ -611,7 +646,7 @@ ipcMain.handle('ai:save', async (_e, input) => {
 });
 ipcMain.handle('ai:generate', async (_e, input) => {
   const saved = unprotect(db.settings.aiKeyCipher) || {};
-  if (!saved.apiKey) throw new Error('Chưa lưu API key AI. Nhập key ở mục Giỏ hàng & AI rồi bấm Lưu cấu hình AI.');
+  if (!saved.apiKey) throw new Error('Chưa lưu API key AI. Nhập key ở tab ② Thêm video & Lịch đăng, mục Giỏ hàng & AI rồi bấm Lưu cấu hình AI.');
   return { caption: await aiCaption.generateCaption({ provider: db.settings.aiProvider || 'gemini', model: db.settings.aiModel || 'gemini-2.0-flash', baseUrl: db.settings.aiBaseUrl || '', apiKey: saved.apiKey, productName: String(input?.productName || ''), videoName: String(input?.videoName || ''), style: String(input?.style || 'review'), hashtags: String(input?.hashtags || '') }) };
 });
 ipcMain.handle('app:connectivity', () => ({ callbackUrl:`http://127.0.0.1:${CALLBACK_PORT}/oauth/callback`, workers:GLOBAL_WORKERS }));

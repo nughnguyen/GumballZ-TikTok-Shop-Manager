@@ -41,27 +41,30 @@ The app's scheduler is local: the app must be running and online at the schedule
 
 In **Thiết lập TikTok Shop**, enter an HTTP or HTTPS proxy URL such as `http://user:password@proxy.example:8080`, then save. Proxy credentials are encrypted with the App Secret using Electron `safeStorage`. Leave the field empty to keep the saved proxy; use **Gỡ proxy** to switch back to direct API connections. API calls, token exchange, and token refresh use this proxy. The Chrome authorization tab uses Chrome/Windows' own proxy settings. SOCKS proxies are not supported by this UI.
 
-## Bố cục mới: quản lý video theo từng tài khoản
+## Bố cục mới: mỗi tab 1 chức năng
 
-Màn hình chính chia làm 2 cột: cột trái làm theo từng bước, cột phải là bảng video.
+App chia thành 6 tab, mỗi tab làm 1 việc:
 
-**Cột trái**
-1. **① Kênh TikTok** — bấm vào 1 kênh để chọn và làm việc với kênh đó; bấm "Tất cả tài khoản" để xem toàn bộ video. Mỗi kênh có nút **Mở Chrome** để mở Chrome đúng tài khoản đó (xem mục dưới) và nút ngắt kết nối.
-2. **② Thêm video** — chọn video từ máy cho kênh đang chọn. Mỗi video là 1 thẻ riêng: caption, sản phẩm, giờ đăng riêng, nút ✦ AI viết caption, nút xóa.
-3. **③ Giỏ hàng & AI** — sản phẩm Showcase + tên giỏ hàng chung của kênh đang chọn, và cấu hình AI viết caption.
-4. **④ Lịch đăng** — giờ bắt đầu + giãn cách giữa các video (mặc định 10 phút), tick xác nhận quyền sử dụng video rồi bấm **Xếp video vào lịch**.
-
-**Cột phải**
-- **Tiến trình đăng** — số video đang chờ / đang xử lý / đã đăng / lỗi, kèm thanh tiến trình đã đăng trên tổng số.
-- **Video & lịch đăng** — bảng video với bộ lọc theo trạng thái (Tất cả / Chờ duyệt / Đang xử lý / Đã lên lịch / Đã đăng / Lỗi), ô tìm theo tên video hoặc caption, tick chọn nhiều video để AI viết caption loạt hoặc xóa loạt. Video đang chờ lịch sửa trực tiếp ngay trong bảng: caption, sản phẩm, giờ đăng, rồi bấm **Lưu**; video đã đăng hoặc đang chạy thì không sửa được.
+| Tab | Chức năng |
+| --- | --- |
+| ① Tài khoản TikTok | Quản lý tài khoản creator: bấm vào 1 kênh để chọn, **Mở Chrome** đúng tài khoản đó, ngắt kết nối, kết nối nhiều kênh, xem loại tài khoản gắn được giỏ hàng. |
+| ② Thêm video & Lịch đăng | Chọn kênh đang làm việc, thêm video cho kênh đó (mỗi video 1 thẻ riêng: caption, sản phẩm, giờ đăng), viết caption bằng AI, chọn sản phẩm Showcase + tên giỏ hàng, đặt giờ bắt đầu + giãn cách rồi xếp video vào lịch. |
+| ③ Tiến trình & Lịch đã xếp | Số video đang chờ / đang xử lý / đã đăng / lỗi + thanh tiến trình; bảng video với bộ lọc theo trạng thái, tìm kiếm, tick chọn nhiều video để AI viết caption loạt hoặc xóa loạt; video đang chờ lịch sửa trực tiếp caption/sản phẩm/giờ đăng rồi bấm **Lưu**. |
+| ④ Nhập loạt CSV | Nhập nhiều video 1 lúc từ file CSV (xem bảng cột bên dưới). |
+| ⑤ Cài đặt | App Key/Secret của Partner Center, proxy, tự mở cùng Windows. |
+| ⑥ Hỗ trợ | QR ủng hộ tùy tâm + Zalo/Discord/Telegram. |
 
 ## Đăng nhập nhiều kênh bằng Chrome
 
-Bấm **＋ Kết nối nhiều kênh** và nhập số tab Chrome cần mở (tối đa 10 tab/lần). Mỗi tab mở 1 cửa sổ Chrome với 1 hồ sơ riêng (slot-1, slot-2, …) để đăng nhập nhiều tài khoản TikTok cùng lúc mà phiên không lẫn nhau. Sau khi đăng nhập và bấm ủy quyền trên từng tab, tài khoản tự lưu vào app kèm hồ sơ Chrome của nó — về sau bấm **Mở Chrome** ở kênh đó là Chrome mở lên đã đăng nhập đúng tài khoản đó (mở trang TikTok). Tài khoản kết nối từ trước (nút kết nối 1 kênh, dùng Chrome mặc định) chưa gắn hồ sơ riêng nên nút Mở Chrome sẽ mở TikTok trên trình duyệt mặc định.
+Bấm **＋ Kết nối nhiều kênh** ở tab ① và nhập số tab Chrome cần mở (tối đa 10 tab/lần). Mỗi tab mở 1 cửa sổ Chrome với 1 hồ sơ riêng (slot-1, slot-2, …) để đăng nhập nhiều tài khoản TikTok cùng lúc mà phiên không lẫn nhau.
+
+**Chưa lưu App Key/Secret thì app không báo lỗi chặn nữa**: bấm kết nối vẫn mở các tab Chrome vào đúng trang đăng nhập TikTok (`tiktok.com/login`) để đăng nhập từng tài khoản trước; các hồ sơ này được lưu lại chờ ủy quyền. Sau đó lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm **Hoàn tất ủy quyền** (hiện ở tab ① khi có hồ sơ chờ) — app mở trang ủy quyền TikTok Shop ngay trên các hồ sơ đã đăng nhập nên chỉ cần bấm đồng ý, tài khoản tự lưu vào app kèm hồ sơ Chrome của nó. Về sau bấm **Mở Chrome** ở kênh nào là Chrome mở lên đã đăng nhập đúng tài khoản đó.
+
+Tài khoản kết nối 1 kênh kiểu cũ (dùng Chrome mặc định) chưa gắn hồ sơ riêng nên nút Mở Chrome sẽ mở TikTok trên trình duyệt mặc định.
 
 ## AI viết caption
 
-Ở mục **③ Giỏ hàng & AI**, chọn 1 trong 2 cách:
+Ở tab ②, mục **Giỏ hàng & AI**, chọn 1 trong 2 cách:
 - **Gemini — miễn phí**: lấy key miễn phí tại Google AI Studio (aistudio.google.com), dán vào ô API key, model mặc định `gemini-2.0-flash`.
 - **OpenAI-compatible**: dùng key của bạn (OpenAI hoặc bất kỳ API nào tương thích), nhập thêm Base URL nếu không phải `https://api.openai.com/v1`.
 
@@ -82,7 +85,7 @@ Bấm **Lưu cấu hình AI** — key chỉ lưu mã hóa bằng Windows credent
 
 ## Nhập loạt bằng CSV
 
-For many satellite channels, use **Nhập loạt bằng CSV** in the **④ Lịch đăng** panel (or **Tải file mẫu CSV** to download a starter file). Each row is one video job:
+For many satellite channels, use **Nhập loạt bằng CSV** in tab ④ (or **Tải file mẫu CSV** to download a starter file). Each row is one video job:
 
 | Cột | Bắt buộc | Ghi chú |
 | --- | --- | --- |

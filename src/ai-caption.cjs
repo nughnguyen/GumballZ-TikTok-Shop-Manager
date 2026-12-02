@@ -52,7 +52,7 @@ async function postJson(url, { headers = {}, body }) {
   return data;
 }
 async function generateCaption({ provider, model, baseUrl, apiKey, productName, videoName, style, hashtags }) {
-  if (!apiKey) throw new Error('Chưa lưu API key AI. Nhập key ở mục Giỏ hàng & AI rồi bấm Lưu cấu hình AI.');
+  if (!apiKey) throw new Error('Chưa lưu API key AI. Nhập key ở tab ② Thêm video & Lịch đăng, mục Giỏ hàng & AI rồi bấm Lưu cấu hình AI.');
   const prompt = buildPrompt({ productName, videoName, style, hashtags });
   if (provider === 'openai') {
     const req = buildOpenAIRequest({ model, baseUrl, apiKey, prompt });

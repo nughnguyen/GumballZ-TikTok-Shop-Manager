@@ -32,9 +32,34 @@ function defaultScheduleAt(index) {
   const gap=Math.max(1, Number($('#defaultGapMinutes')?.value||10));
   return baseScheduleTime()+index*gap*60*1000;
 }
+let currentPage='accounts';
+function showPage(page){
+  currentPage=page;
+  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active', b.dataset.page===page));
+  document.querySelectorAll('.page').forEach(p=>{ p.hidden = p.id!==`page-${page}`; });
+}
+document.querySelectorAll('.tab-btn').forEach(button=>button.onclick=()=>showPage(button.dataset.page));
+$('#videoAccount').onchange=()=>{ selectedAccountId=$('#videoAccount').value||null; selectedJobs.clear(); renderAccounts(); renderJobs(); renderPicked(); };
 function renderAccounts() {
   ensureSelection();
   $('#accountCount').textContent=state.accounts.length;
+  const va=$('#videoAccount');
+  const sig=state.accounts.map(a=>a.id).join(',')+'|'+(selectedAccountId||'');
+  if(va.dataset.sig!==sig){
+    va.dataset.sig=sig;
+    va.innerHTML=state.accounts.length
+      ? state.accounts.map(a=>`<option value="${esc(a.id)}">${esc(accountName(a))}</option>`).join('')
+      : '<option value="">Chưa có tài khoản</option>';
+  }
+  va.value=selectedAccountId||'';
+  $('#videoAccountNote').textContent=selectedAccount()?`Đang làm việc với kênh ${accountName(selectedAccount())}.`:'Kết nối tài khoản ở tab ① trước.';
+  const pending=state.settings.pendingChromeProfiles||[];
+  const pb=$('#pendingProfiles');
+  if(pending.length){
+    pb.hidden=false;
+    pb.innerHTML=`<p>Đã đăng nhập Chrome, đang chờ ủy quyền API: <b>${pending.map(esc).join(', ')}</b>. Lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm nút dưới để mở trang ủy quyền trên các hồ sơ này.</p><button id="completeAuthBtn" class="secondary" type="button">Hoàn tất ủy quyền (${pending.length})</button>`;
+    $('#completeAuthBtn').onclick=async()=>{ try{ toast(await api.completePendingAuth()); }catch(e){ toast(e.message,true); } };
+  }else{ pb.hidden=true; pb.innerHTML=''; }
   const box=$('#accounts');
   const allRow=`<div class="account-row ${selectedAccountId===null?'selected':''}" data-select-account=""><div class="account-meta"><div class="avatar">✦</div><div><div class="account-id">Tất cả tài khoản</div><small>Xem toàn bộ video</small></div></div></div>`;
   if(!state.accounts.length){ box.innerHTML='<div class="empty">Chưa kết nối tài khoản creator.</div>'; }
@@ -327,7 +352,7 @@ $('#aiWriteSelectedBtn').onclick=async()=>{
 };
 $('#csvTemplateBtn').onclick=async()=>{try{const text=await api.getCsvTemplate();const blob=new Blob(['\uFEFF'+text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='gumballz-csv-mau.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);toast('Đã tải file mẫu CSV.');}catch(e){toast(e.message,true);}};
 $('#importCsvBtn').onclick=async()=>{
-  if(!$('#consent').checked){toast('Tick ô xác nhận quyền sử dụng video trước khi nhập loạt bằng CSV.',true);return;}
+  if(!$('#csvConsent').checked){toast('Tick ô xác nhận quyền sử dụng video trước khi nhập loạt bằng CSV.',true);return;}
   try{
     const result=await api.importCsv();
     if(result.canceled)return;

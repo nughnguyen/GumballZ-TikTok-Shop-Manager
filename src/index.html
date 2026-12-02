@@ -3,17 +3,22 @@
 <body><header><div class="brand"><img class="mark" src="assets/gumballz-ai-logo.png" alt="GumballZ"><div><b>GumballZ</b><span>TikTok Shop Manager</span></div></div><div class="header-note"><span class="live-dot"></span> TikTok Shop API · lịch chạy trên máy này <span id="licensePill" class="pill blue"></span></div></header>
 <main><section class="intro"><div><p class="eyebrow">CREATOR WORKSPACE</p><h1>Quản lý video có giỏ hàng</h1><p class="sub">Kết nối creator, chọn sản phẩm đủ điều kiện, xếp lịch và theo dõi kết quả đăng.</p></div><button id="connectBtn" class="primary">＋ Kết nối tài khoản TikTok Shop</button></section>
 <section class="cards"><article class="card stat"><span>Tài khoản đã kết nối</span><strong id="accountCount">0</strong><small>Creator đã ủy quyền</small></article><article class="card stat"><span>Video trong hàng đợi</span><strong id="jobCount">0</strong><small>Chờ lịch, xử lý hoặc hoàn tất</small></article><article class="card stat"><span>Luồng đang chạy tối đa</span><strong>10</strong><small>Mỗi tài khoản chỉ chạy một job</small></article></section>
-<section class="workbench">
-<aside class="side">
-<article class="card side-card"><div class="section-head"><div><h2>① Kênh TikTok</h2><p>Bấm vào kênh để chọn, quản lý video của kênh đó.</p></div><button id="refreshBtn" class="secondary">Làm mới</button></div>
+<nav class="tabs" id="tabs"><button class="tab-btn active" data-page="accounts" type="button">① Tài khoản TikTok</button><button class="tab-btn" data-page="videos" type="button">② Thêm video &amp; Lịch đăng</button><button class="tab-btn" data-page="progress" type="button">③ Tiến trình &amp; Lịch đã xếp</button><button class="tab-btn" data-page="csv" type="button">④ Nhập loạt CSV</button><button class="tab-btn" data-page="settings" type="button">⑤ Cài đặt</button><button class="tab-btn" data-page="support" type="button">⑥ Hỗ trợ</button></nav>
+<section class="page" id="page-accounts">
+<article class="card side-card"><div class="section-head"><div><h2>Quản lý tài khoản TikTok</h2><p>Bấm vào kênh để chọn, quản lý video của kênh đó.</p></div><button id="refreshBtn" class="secondary">Làm mới</button></div>
+<div id="pendingProfiles" class="pending-box" hidden></div>
 <div id="accounts" class="account-list"><div class="empty">Chưa kết nối tài khoản creator.</div></div>
 <div class="action-row"><button id="connectManyBtn" class="secondary" type="button">＋ Kết nối nhiều kênh</button><label class="count-label">Số tab Chrome <input id="connectManyCount" type="number" min="1" max="10" value="3"></label></div>
 <p class="fine">Mỗi tab Chrome mở một hồ sơ riêng để đăng nhập 1 tài khoản, không lẫn phiên nhau. Sau khi ủy quyền, app lưu hồ sơ Chrome theo tài khoản — bấm “Mở Chrome” ở từng kênh để mở đúng tài khoản đó.</p>
 <div class="account-types"><span class="account-types-title">Loại tài khoản gắn được giỏ hàng</span><div><b>Tài khoản chính thức của shop</b><span>0 follow · 1 tài khoản/shop · chỉ bán sản phẩm của shop đó</span></div><div><b>Tài khoản tiếp thị của shop</b><span>0 follow · tối đa 4 tài khoản/shop · chỉ bán sản phẩm của shop đã liên kết</span></div><div><b>Creator Affiliate</b><span>Cần 1.000 follow · không giới hạn số lượng · bán sản phẩm nhiều shop, hưởng hoa hồng</span></div><div><b>Tài khoản chỉ chia sẻ link</b><span>0 follow · không gắn được giỏ hàng vào video</span></div><p class="fine">Liên kết tài khoản với shop trong Seller Center trước, rồi bấm kết nối tại đây; sản phẩm lấy từ Showcase của tài khoản đó.</p></div></article>
-<article class="card side-card"><div class="section-head"><div><h2>② Thêm video</h2><p>Video của kênh đang chọn.</p></div><span id="pickedCount" class="pill blue">0 video</span></div>
+</section>
+<section class="page" id="page-videos" hidden>
+<article class="card side-card"><div class="section-head"><div><h2>Kênh đang làm việc</h2><p>Video thêm ở trang này sẽ đăng lên kênh này.</p></div></div>
+<div class="video-account-row"><select id="videoAccount"></select><span id="videoAccountNote" class="fine"></span></div></article>
+<article class="card side-card"><div class="section-head"><div><h2>Thêm video</h2><p>Video của kênh đang chọn.</p></div><span id="pickedCount" class="pill blue">0 video</span></div>
 <button id="pickBtn" class="secondary" type="button">＋ Thêm video từ máy</button>
 <div id="pickedList" class="picked-list"><div class="empty">Chưa chọn video nào.</div></div></article>
-<article class="card side-card"><div class="section-head"><div><h2>③ Giỏ hàng &amp; AI</h2><p>Sản phẩm và caption cho kênh đang chọn.</p></div></div>
+<article class="card side-card"><div class="section-head"><div><h2>Giỏ hàng &amp; AI</h2><p>Sản phẩm và caption cho kênh đang chọn.</p></div></div>
 <label>Sản phẩm Showcase<select id="accountProduct"><option value="">Bấm tải sản phẩm</option></select></label>
 <label>Tên giỏ hàng<input id="accountAnchor" maxlength="29" placeholder="Tên giỏ hàng"></label>
 <button id="loadProductsBtn" class="secondary" type="button">Tải sản phẩm</button>
@@ -26,16 +31,14 @@
 <label>Hashtag mặc định<input id="aiHashtags" autocomplete="off" placeholder="#xuhuong #tiktokshop #review"></label>
 <div class="action-row"><button id="aiSaveBtn" class="secondary" type="button">Lưu cấu hình AI</button><button id="aiWritePickedBtn" class="secondary" type="button">✦ AI viết caption</button></div>
 <p class="fine">Key Gemini miễn phí lấy tại Google AI Studio (aistudio.google.com). AI chỉ viết caption từ tên sản phẩm, không bịa giá hay công dụng.</p></article>
-<article class="card side-card"><div class="section-head"><div><h2>④ Lịch đăng</h2><p>Giờ bắt đầu và giãn cách giữa các video.</p></div></div>
+<article class="card side-card"><div class="section-head"><div><h2>Lịch đăng</h2><p>Giờ bắt đầu và giãn cách giữa các video.</p></div></div>
 <label>Bắt đầu đăng lúc<input id="defaultScheduleAt" type="datetime-local"></label>
 <label>Giãn cách mỗi video (phút)<input id="defaultGapMinutes" type="number" min="1" max="600" value="10"></label>
 <div class="consent"><input id="consent" type="checkbox"><label for="consent">Tôi xác nhận có quyền sử dụng các video này và đồng ý gửi chúng lên TikTok Shop để đăng theo lịch đã chọn.</label></div>
 <div class="action-row"><label class="ai"><input id="aiGenerated" type="checkbox"> Nội dung do AI tạo</label><button id="queueBtn" class="primary">Xếp video vào lịch</button></div>
-<div class="action-row"><button id="importCsvBtn" class="secondary" type="button">Nhập loạt bằng CSV</button><button id="csvTemplateBtn" class="secondary" type="button">Tải file mẫu CSV</button></div>
-<div id="csvResult" class="csv-result" hidden></div>
 <p class="fine">Lịch được giữ trên máy này; app cần mở và có mạng ở thời điểm đăng. Video được tiền kiểm tra trước khi gửi lệnh đăng. Không tự thử lại khi kết quả gửi không chắc chắn.</p></article>
-</aside>
-<div class="main-col">
+</section>
+<section class="page" id="page-progress" hidden>
 <article class="card progress-card"><div class="section-head"><div><h2>Tiến trình đăng</h2><p id="progressSummary">Chưa có video nào trong hàng đợi.</p></div></div>
 <div class="progress-pills"><span class="progress-pill">Hàng đợi <b id="ppQueued">0</b></span><span class="progress-pill">Đang xử lý <b id="ppProcessing">0</b></span><span class="progress-pill ok">Đã đăng <b id="ppPublished">0</b></span><span class="progress-pill bad">Lỗi / Cần kiểm tra <b id="ppFailed">0</b></span></div>
 <div class="progress-bar"><div id="progressFill"></div></div></article>
@@ -43,8 +46,27 @@
 <div class="filter-row"><div id="statusTabs" class="status-tabs"><button data-filter="all" class="active" type="button">Tất cả</button><button data-filter="needs_review" type="button">Chờ duyệt</button><button data-filter="processing" type="button">Đang xử lý</button><button data-filter="scheduled" type="button">Đã lên lịch</button><button data-filter="published" type="button">Đã đăng</button><button data-filter="failed" type="button">Lỗi</button></div><input id="jobSearch" placeholder="Tìm video hoặc caption…" autocomplete="off"></div>
 <div class="action-row bulk-row"><label class="check-all"><input id="selectAllJobs" type="checkbox"> Chọn tất cả</label><button id="aiWriteSelectedBtn" class="secondary" type="button">✦ AI viết cho chọn</button><button id="deleteSelectedBtn" class="secondary" type="button">Xóa chọn</button><span id="selectedCount" class="fine"></span></div>
 <div class="table-wrap"><table><thead><tr><th></th><th>VIDEO &amp; KÊNH</th><th>CAPTION</th><th>GIỎ HÀNG</th><th>GIỜ ĐĂNG</th><th>TRẠNG THÁI</th><th>THAO TÁC</th></tr></thead><tbody id="jobs"><tr><td colspan="7" class="empty">Chưa có lịch đăng.</td></tr></tbody></table></div></article>
-</div>
 </section>
+<section class="page" id="page-csv" hidden>
+<article class="card side-card"><div class="section-head"><div><h2>Nhập loạt bằng CSV</h2><p>Mỗi dòng trong file CSV là 1 video.</p></div></div>
+<div class="action-row"><button id="csvTemplateBtn" class="secondary" type="button">Tải file mẫu CSV</button><button id="importCsvBtn" class="secondary" type="button">Nhập loạt bằng CSV</button></div>
+<div class="consent"><input id="csvConsent" type="checkbox"><label for="csvConsent">Tôi xác nhận có quyền sử dụng các video này và đồng ý gửi chúng lên TikTok Shop để đăng theo lịch đã chọn.</label></div>
+<div id="csvResult" class="csv-result" hidden></div>
+<div class="table-wrap"><table><thead><tr><th>Cột</th><th>Bắt buộc</th><th>Ghi chú</th></tr></thead><tbody>
+<tr><td>video</td><td>Có</td><td>Đường dẫn file video. Đường dẫn tương đối tính từ thư mục chứa file CSV. File phải tồn tại, ≤ 100 MB.</td></tr>
+<tr><td>account</td><td>Có</td><td>Tên hiển thị, Open ID hoặc id nội bộ của tài khoản creator.</td></tr>
+<tr><td>title</td><td>Có</td><td>Caption của video.</td></tr>
+<tr><td>product</td><td>Có</td><td>Sản phẩm trong Showcase của tài khoản đó: mã sản phẩm hoặc tên sản phẩm.</td></tr>
+<tr><td>anchor</td><td>Có</td><td>Tên giỏ hàng, tối đa 29 ký tự, chỉ chữ, số và khoảng trắng.</td></tr>
+<tr><td>schedule</td><td>Không</td><td>Giờ đăng, dạng 2026-12-03 09:00 hoặc chỉ ngày (mặc định 09:00). Để trống thì đăng sau 1 phút.</td></tr>
+<tr><td>ai</td><td>Không</td><td>1 nếu nội dung do AI tạo, mặc định 0.</td></tr>
+</tbody></table></div>
+<p class="fine">Tên cột chấp nhận cả tiếng Việt (Tài khoản, Sản phẩm, Tên giỏ hàng, Giờ đăng…). Dòng lỗi được liệt kê kèm số dòng và lý do, các dòng đúng vẫn tạo job.</p></article>
+</section>
+<section class="page" id="page-settings" hidden>
 <article class="card settings-card"><div class="section-head"><div><h2>Thiết lập TikTok Shop</h2><p>Nhập App Key và Secret từ Partner Center.</p></div><span id="configState" class="pill">Chưa cấu hình</span></div><form id="settingsForm" class="settings-form"><label>App Key<input id="appKey" autocomplete="off" placeholder="App Key của Partner Center"></label><label>App Secret<input id="appSecret" type="password" autocomplete="new-password" placeholder="Lưu mã hóa bằng Windows"></label><label>Proxy HTTP/HTTPS (tùy chọn)<input id="proxyUrl" type="password" autocomplete="off" placeholder="http://user:pass@host:8080"><small id="proxyState">Để trống để giữ cấu hình hiện tại hoặc dùng kết nối trực tiếp.</small></label><div class="span2 consent"><input id="autoStart" type="checkbox"><label for="autoStart">Tự mở cùng Windows và chạy ẩn dưới khay hệ thống để đăng đúng giờ mà không cần mở app</label></div><div class="action-row"><button class="secondary" type="submit">Lưu cấu hình</button><button id="clearProxyBtn" class="secondary" type="button">Gỡ proxy</button></div></form><p class="fine">Proxy chỉ áp dụng cho API TikTok Shop. Đăng nhập trên Chrome theo cấu hình proxy riêng của Chrome/Windows. Cần app được phê duyệt scope creator cho video shoppable. Không gửi App Secret cho người khác.</p></article>
+</section>
+<section class="page" id="page-support" hidden>
 <section class="card support-card"><div class="support-head"><div><h2>Ủng hộ GumballZ tùy tâm</h2><p>Có thể tự nhập số tiền khi quét mã OCB.</p></div><span class="pill blue">OCB · 0388205003</span></div><div class="support-content"><img class="support-qr" src="https://img.vietqr.io/image/OCB-0388205003-payos.svg?addInfo=GumbalLZ+AI+TOOL&amp;accountName=NGUYEN+QUOC+HUNG" alt="QR OCB ủng hộ tùy tâm"><div class="support-info"><div><span>Ngân hàng</span><strong>OCB</strong></div><div><span>Số tài khoản</span><strong>0388205003</strong></div><div><span>Chủ tài khoản</span><strong>NGUYEN QUOC HUNG</strong></div><div><span>Số tiền</span><strong>Tùy tâm</strong></div><div><span>Nội dung</span><strong>GumbalLZ AI TOOL</strong></div><div class="support-actions"><button id="copyDonateAccount" class="secondary">Copy số tài khoản</button><button class="secondary" data-support-url="https://zalo.me/0388205003">Nhắn Zalo</button><button class="secondary" data-support-url="https://dsc.gg/gumballz">Discord</button><button class="secondary" data-support-url="https://t.me/+EkTeXM7l96hiNjI1">Telegram</button></div></div></div><p class="fine">Cần hỗ trợ? Nhắn Zalo Admin <strong>0388205003</strong>, hoặc dùng các nút Discord / Telegram ở trên.</p></section>
+</section>
 <footer><span>GumballZ TikTok Shop Manager · API quotas and account permissions are enforced by TikTok Shop.</span><button id="checkUpdateBtn" class="secondary">Kiểm tra cập nhật</button></footer></main><div id="updateModal" class="modal-overlay" hidden><div class="modal-card"><img class="modal-logo" src="assets/gumballz-ai-logo.png" alt="GumballZ"><h2>Có bản cập nhật mới</h2><p class="modal-version">Bạn đang dùng <strong id="updateCurrent"></strong> · Bản mới <strong id="updateLatest"></strong></p><p id="updateNotes" class="modal-notes" hidden></p><div class="modal-actions"><button id="updateNowBtn" class="primary">Cập nhật ngay</button><button id="updateSkipBtn" class="secondary">Bỏ qua phiên bản này</button><button id="updateLaterBtn" class="secondary">Để sau</button></div></div></div><div id="toast" role="status" class="toast"></div><script src="renderer.js"></script></body></html>
