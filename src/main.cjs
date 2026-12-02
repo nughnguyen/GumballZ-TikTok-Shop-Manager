@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, clipboard, Tray, Menu, Notification } = require('electron');
 const http = require('http');
 const fs = require('fs/promises');
 const path = require('path');
@@ -15,6 +15,8 @@ const CALLBACK_PORT = 42879;
 const GLOBAL_WORKERS = 2;
 const TICK_MS = 3000;
 let win, activationWindow, callbackServer, db, dbPath;
+let tray = null;
+let appQuitting = false;
 const oauthStates = new Map();
 let schedulerTimer = null;
 let managerStarted = false;
@@ -65,7 +67,25 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled) }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)) }; }
+function snapshot() { return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)) }; }
+function notify(title, body) {
+  try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
+}
+// Icon khay hệ thống + menu chuột phải. Bấm icon thì mở lại cửa sổ chính.
+function createTray() {
+  if (tray && !tray.isDestroyed()) return;
+  const iconPath = path.join(__dirname, 'assets', 'gumballz-ai-logo.png');
+  if (!fsSync.existsSync(iconPath)) return;
+  tray = new Tray(iconPath);
+  tray.setToolTip('GumballZ TikTok Shop Manager — đang chạy ẩn để đăng đúng lịch');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Mở GumballZ TikTok Shop Manager', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } } },
+    { label: 'Kiểm tra cập nhật', click: () => promptForUpdate(true).catch(console.error) },
+    { type: 'separator' },
+    { label: 'Thoát', click: () => { appQuitting = true; app.quit(); } }
+  ]));
+  tray.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
+}
 async function createQuotaLimitedPrecheck(api, accountId, job) {
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   db.prechecks = db.prechecks.filter(record => Number(record.at) >= cutoff);
@@ -114,8 +134,8 @@ async function tick() {
       const result = await client(account).getVideoStatus(job.videoId);
       const video = result.video || {};
       const status = String(video.post_status || '').toUpperCase();
-      if (status === 'SUCCESS') updateJob(job.id, { status: 'published', message: 'Published successfully.', lastStatusAt: Date.now(), postedAt: video.post_time ? Number(video.post_time) * 1000 : Date.now() });
-      else if (status === 'FAIL') updateJob(job.id, { status: 'failed', message: 'TikTok Shop reports a publish failure. Create a new job after reviewing the reason in Partner Center.', lastStatusAt: Date.now() });
+      if (status === 'SUCCESS') { updateJob(job.id, { status: 'published', message: 'Published successfully.', lastStatusAt: Date.now(), postedAt: video.post_time ? Number(video.post_time) * 1000 : Date.now() }); notify('Đã đăng video', `${job.filename} đã đăng lên TikTok Shop.`); }
+      else if (status === 'FAIL') { updateJob(job.id, { status: 'failed', message: 'TikTok Shop reports a publish failure. Create a new job after reviewing the reason in Partner Center.', lastStatusAt: Date.now() }); notify('Đăng video thất bại', `${job.filename}: TikTok Shop báo đăng thất bại, mở app để xem lý do.`); }
       else updateJob(job.id, { lastStatusAt: Date.now(), message: 'TikTok Shop is still processing.' });
     } catch (error) { updateJob(job.id, { lastStatusAt: Date.now(), message: error.message }); }
   }
@@ -190,6 +210,10 @@ async function startManager() {
     configureProxy(unprotect(db.settings.secretCipher)?.proxyUrl || '');
     startCallbackServer();
     createWindow();
+    createTray();
+    // Chạy nền: tự mở cùng Windows để đăng đúng giờ mà không cần mở app.
+    // Tắt được ở ô "Tự mở cùng Windows" trong phần Thiết lập TikTok Shop.
+    app.setLoginItemSettings({ openAtLogin: db.settings.autoStart !== false });
     schedulerTimer = setInterval(() => tick().catch(console.error), TICK_MS);
     // Kiểm tra cập nhật 1 lần sau khi mở app; chỉ hiện hộp thoại khi có bản mới
     // và user chưa bỏ qua bản đó.
@@ -198,7 +222,17 @@ async function startManager() {
 }function createWindow() {
   win = new BrowserWindow({ width: 1360, height: 900, minWidth: 1020, minHeight: 700, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   win.loadFile(path.join(__dirname, 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  // Bấm dấu X thì ẩn xuống khay hệ thống thay vì tắt hẳn, để lịch đăng vẫn chạy.
+  // Chỉ thoát thật khi chọn Thoát trong menu khay hệ thống.
+  win.on('close', event => { if (!appQuitting) { event.preventDefault(); win.hide(); } });
+  win.once('ready-to-show', () => {
+    // Mở cùng Windows thì chạy ẩn luôn, không bật cửa sổ lên làm phiền.
+    if (app.getLoginItemSettings().wasOpenedAtLogin) {
+      if (tray && !tray.isDestroyed()) tray.displayBalloon({ title: 'GumballZ TikTok Shop Manager', content: 'App đang chạy ẩn để đăng video đúng lịch. Bấm icon dưới khay hệ thống để mở lại.' });
+      return;
+    }
+    win.show();
+  });
 }
 
 // Hỏi user cập nhật khi có bản mới, hoặc bỏ qua riêng phiên bản đó.
@@ -294,6 +328,10 @@ ipcMain.handle('settings:save', async (_e, input) => {
   if (input?.clearProxy && !savedSecret) db.settings.secretCipher = '';
   db.settings.proxyEnabled = Boolean(proxyUrl);
   configureProxy(proxyUrl);
+  if (typeof input?.autoStart === 'boolean') {
+    db.settings.autoStart = input.autoStart;
+    app.setLoginItemSettings({ openAtLogin: input.autoStart });
+  }
   await saveDb(); sendSnapshot(); return snapshot().settings;
 });
 ipcMain.handle('creator:connect', async () => {
@@ -358,5 +396,5 @@ app.whenReady().then(async () => {
   if (license.checkSavedLicense(app.getPath('userData')).valid) await startManager();
   else createActivationWindow();
 });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !tray) app.quit(); });
 app.on('before-quit', () => { if (schedulerTimer) clearInterval(schedulerTimer); if (callbackServer) callbackServer.close(); });

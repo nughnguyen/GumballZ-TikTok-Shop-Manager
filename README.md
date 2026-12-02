@@ -15,11 +15,17 @@ After activation, the any-amount OCB donate QR sits at the very bottom of the ma
 Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it asks whether to update now or skip that version (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again). Choosing update downloads the installer straight into the user's Downloads folder — no need to visit the repository — shows progress on the Windows taskbar, then offers to install silently right away (the app quits and the installer runs with `/S`). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
 
 Note: the repository is currently private, so the anonymous GitHub Releases check only works once the repository is public; until then the check reports that it cannot reach the update server.
+
+## Running in the background
+
+Logging in happens in Chrome: connecting a creator opens TikTok Shop's authorization page in Chrome, where the user logs in if needed, and the app saves only the OAuth token (encrypted with Windows credential encryption). No TikTok password is stored.
+
+After that, scheduled posts do not need the window open: closing the window hides the app in the system tray, it starts with Windows by default, and its local scheduler publishes due videos on time. The computer must be on and online at the scheduled time — a switched-off computer cannot post, as there is no server component.
 ## Current status
 
 The source tree is being built around TikTok Shop Partner APIs, not browser automation. The recovered Muse source has a TikTok Studio DOM-automation flow; this app does not use it. Live use requires your own TikTok Shop Partner Center app with Creator authorization and approved video/product scopes. Do not paste `app_secret` or access tokens into chat or source files.
 
-The app's scheduler is local: it must remain open and online at the scheduled time. Publishing uses the Shop shoppable-video flow (upload -> precheck -> publish -> status). Per-account jobs are serialized, global concurrency is bounded, and TikTok quotas/errors stop retry loops. Every scheduled job records the user's explicit publish consent.
+The app's scheduler is local: the app must be running and online at the scheduled time. It keeps running in the Windows system tray when the window is closed and starts with Windows by default (toggle in **Thiết lập TikTok Shop**), so scheduled videos post without opening the window. Closing the window hides it to the tray; quit from the tray menu to stop it completely. A notification appears when a video publishes or fails. Publishing uses the Shop shoppable-video flow (upload -> precheck -> publish -> status). Per-account jobs are serialized, global concurrency is bounded, and TikTok quotas/errors stop retry loops. Every scheduled job records the user's explicit publish consent.
 
 ## Setup
 
