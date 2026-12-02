@@ -3,6 +3,8 @@
 // Module thuần Node để có thể kiểm thử trực tiếp bằng node.
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 
 const REPO = 'nughnguyen/GumballZ-TikTok-Shop-Manager';
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -78,4 +80,36 @@ async function checkForUpdate({ currentVersion, userDataDir, apiUrl = process.en
   return { updateAvailable: true, latestVersion, currentVersion: cleanCurrent, downloadUrl, releaseUrl: release.html_url || '' };
 }
 
-module.exports = { compareVersions, getSkippedVersion, saveSkippedVersion, checkForUpdate };
+// Tải file cài đặt .exe về máy (luồng stream, không giữ cả file trong RAM).
+// onProgress({ received, total }) được gọi theo từng chunk tải về.
+// Lỗi giữa chừng thì xóa file dở. Trả về { filePath, size }.
+async function downloadUpdateFile({ url, destDir, fileName, onProgress }) {
+  const response = await fetch(url, {
+    headers: { accept: 'application/octet-stream', 'user-agent': 'GumballZ-TikTok-Shop-Manager' },
+    signal: AbortSignal.timeout(10 * 60 * 1000)
+  });
+  if (!response.ok || !response.body) throw new Error(`Không tải được bản cập nhật (mã ${response.status}).`);
+  fs.mkdirSync(String(destDir || ''), { recursive: true });
+  const filePath = path.join(String(destDir || ''), fileName);
+  const total = Number(response.headers.get('content-length') || 0);
+  let received = 0;
+  const source = Readable.fromWeb(response.body);
+  source.on('data', chunk => {
+    received += chunk.length;
+    if (onProgress) onProgress({ received, total });
+  });
+  try {
+    await pipeline(source, fs.createWriteStream(filePath));
+  } catch (error) {
+    try { fs.unlinkSync(filePath); } catch (_e) { /* file chưa kịp tạo */ }
+    throw error;
+  }
+  const size = fs.statSync(filePath).size;
+  if (size < 1024) {
+    try { fs.unlinkSync(filePath); } catch (_e) { /* bỏ qua */ }
+    throw new Error('File tải về quá nhỏ, có thể tải lỗi.');
+  }
+  return { filePath, size };
+}
+
+module.exports = { compareVersions, getSkippedVersion, saveSkippedVersion, checkForUpdate, downloadUpdateFile };

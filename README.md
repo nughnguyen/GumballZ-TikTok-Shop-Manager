@@ -12,7 +12,7 @@ After activation, the any-amount OCB donate QR sits at the very bottom of the ma
 
 ## Updates
 
-Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it asks whether to download it now or skip that version (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
+Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it asks whether to update now or skip that version (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again). Choosing update downloads the installer straight into the user's Downloads folder — no need to visit the repository — shows progress on the Windows taskbar, then offers to install silently right away (the app quits and the installer runs with `/S`). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
 
 Note: the repository is currently private, so the anonymous GitHub Releases check only works once the repository is public; until then the check reports that it cannot reach the update server.
 ## Current status

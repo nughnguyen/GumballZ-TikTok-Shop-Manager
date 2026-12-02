@@ -221,8 +221,51 @@ async function promptForUpdate(manual = false) {
     cancelId: 2
   });
   if (choice.response === 0) {
-    if (result.downloadUrl) await shell.openExternal(result.downloadUrl);
-    return { ...result, action: 'update' };
+    // Tự tải file cài đặt về, không cần user vào repo tải tay. Chỉ chấp nhận
+    // link tải release của GitHub; không có file .exe thì mở trang release.
+    if (!result.downloadUrl) {
+      if (result.releaseUrl) await shell.openExternal(result.releaseUrl);
+      return { ...result, action: 'update' };
+    }
+    let downloadHost = '';
+    try { downloadHost = new URL(result.downloadUrl).hostname; } catch (_e) { downloadHost = ''; }
+    if (!/(^|\.)github\.com$/.test(downloadHost)) {
+      if (manual) await dialog.showMessageBox(win, { type: 'warning', title: 'Kiểm tra cập nhật', message: 'Link tải bản cập nhật không hợp lệ.', buttons: ['Đóng'] });
+      return { ...result, action: 'error', error: 'Link tải bản cập nhật không hợp lệ.' };
+    }
+    if (win && !win.isDestroyed()) win.webContents.send('update:progress', { phase: 'started', version: result.latestVersion });
+    try {
+      const fileName = `GumballZ-TikTok-Shop-Manager-Setup-${result.latestVersion}.exe`;
+      const { filePath } = await updateCheck.downloadUpdateFile({
+        url: result.downloadUrl,
+        destDir: app.getPath('downloads'),
+        fileName,
+        onProgress: ({ received, total }) => { if (win && !win.isDestroyed()) win.setProgressBar(total > 0 ? received / total : 0); }
+      });
+      if (win && !win.isDestroyed()) win.setProgressBar(-1);
+      if (!win || win.isDestroyed()) return { ...result, action: 'downloaded', filePath };
+      const installChoice = await dialog.showMessageBox(win, {
+        type: 'info',
+        title: 'Đã tải xong bản cập nhật',
+        message: `Đã tải xong GumballZ TikTok Shop Manager ${result.latestVersion}.`,
+        detail: `File cài đặt đã lưu ở ${filePath}. Bấm Cài đặt để cập nhật ngay — app sẽ tự đóng và cài đặt ngầm.`,
+        buttons: ['Cài đặt ngay', 'Để sau'],
+        defaultId: 0,
+        cancelId: 1
+      });
+      if (installChoice.response === 0) {
+        // Chạy installer ngầm rồi thoát app để installer ghi đè file cũ.
+        const child = spawn(filePath, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        app.quit();
+        return { ...result, action: 'installing', filePath };
+      }
+      return { ...result, action: 'downloaded', filePath };
+    } catch (error) {
+      if (win && !win.isDestroyed()) win.setProgressBar(-1);
+      if (manual && win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'error', title: 'Tải cập nhật thất bại', message: `Không tải được bản cập nhật: ${error.message}`, buttons: ['Đóng'] });
+      return { ...result, action: 'error', error: error.message };
+    }
   }
   if (choice.response === 1) {
     updateCheck.saveSkippedVersion(app.getPath('userData'), result.latestVersion);
