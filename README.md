@@ -66,6 +66,19 @@ For many satellite channels, use **Nhập loạt bằng CSV** in the bulk schedu
 
 Header names accept Vietnamese aliases too (ví dụ `Tài khoản`, `Sản phẩm`, `Tên giỏ hàng`, `Giờ đăng`). Rows with errors are listed in the app with their line number and reason, while the valid rows are still created. The publish-consent checkbox must be ticked before importing, same as manual scheduling.
 
+## Loại tài khoản gắn được giỏ hàng
+
+The app connects accounts through TikTok's creator authorization, so it works with every account type that can attach a product to a video — not only Affiliate creators. Link the account to the shop in Seller Center first, then connect it here with **Kết nối tài khoản TikTok Shop**; products come from that account's Showcase (for linked accounts, the Showcase holds the shop's products).
+
+| Loại tài khoản | Follow tối thiểu | Giới hạn | Gắn được sản phẩm nào |
+| --- | --- | --- | --- |
+| Tài khoản chính thức của shop (Official) | 0 | 1 tài khoản/shop | Chỉ sản phẩm của shop đã liên kết |
+| Tài khoản tiếp thị của shop (Marketing) | 0 | Tối đa 4 tài khoản/shop | Chỉ sản phẩm của shop đã liên kết |
+| Creator Affiliate | 1.000 | Không giới hạn | Sản phẩm của nhiều shop + Product Marketplace, hưởng hoa hồng |
+| Tài khoản chỉ chia sẻ link (Link-only) | 0 | Không giới hạn | Không gắn được giỏ hàng vào video/LIVE — chỉ chia sẻ link ngoài TikTok, không hưởng hoa hồng video/LIVE |
+
+For a satellite-channel setup (many channels promoting one main shop): the first 4 zero-follower channels can be Shop Marketing accounts, and 1 more can be the Shop Official account; any further channels need to be Affiliate accounts with at least 1,000 followers each.
+
 ## API references
 
 - [TikTok Shop Shoppable Video integration](https://partner.tiktokshop.com/docv2/page/ng0l9170)
