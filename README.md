@@ -16,7 +16,7 @@ Trial keys: run `license-issuer/Issue-Trial-Key.cmd` — no Machine ID needed; t
 
 Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it shows an in-app update dialog with the app logo, the current and new version numbers, and the release notes, with buttons to update now, skip that version, or ask later (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again; if the window is hidden in the system tray, the system dialog is used instead). Choosing update opens a save dialog to pick where the installer file goes, downloads it there — no need to visit the repository — shows progress on the Windows taskbar, then offers to install silently right away (the app quits and the installer runs with `/S`). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
 
-Note: the repository is currently private, so the anonymous GitHub Releases check only works once the repository is public; until then the check reports that it cannot reach the update server.
+Note: the repository is public, so the anonymous GitHub Releases check works for all users. If GitHub ever rate-limits anonymous checks (60 per hour per network), the app says so and tells the user when to retry.
 
 ## Running in the background
 
