@@ -253,11 +253,46 @@ function clearSavedLicense(_0x20274b) {
     fs.unlinkSync(_0x408553);
   }
 }
+// Mã nội dung chuyển khoản mua key vĩnh viễn (299.000đ).
+// Tạo ngẫu nhiên 1 lần trên máy này rồi lưu vào purchase-code.json trong
+// thư mục userData của app: tắt app mở lại vẫn giữ nguyên mã đó để admin
+// đối soát bill. File hỏng/mất thì tạo mã mới, không làm ảnh hưởng key đã kích hoạt.
+const PURCHASE_PRICE_VND = 299000;
+const PURCHASE_BANK = { bank: "OCB", accountNumber: "0388205003", accountName: "NGUYEN QUOC HUNG" };
+const PURCHASE_CODE_RE = /^GZTT-[A-HJ-NP-Z2-9]{6}$/;
+function generatePurchaseCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(6);
+  let suffix = "";
+  for (const byte of bytes) suffix += alphabet[byte % alphabet.length];
+  return `GZTT-${suffix}`;
+}
+function getOrCreatePurchaseCode(userDataDir) {
+  const dir = String(userDataDir || "");
+  const filePath = path.join(dir, "purchase-code.json");
+  try {
+    const stored = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const code = String((stored && stored.code) || "").trim().toUpperCase();
+    if (PURCHASE_CODE_RE.test(code)) {
+      return { code, amount: PURCHASE_PRICE_VND, ...PURCHASE_BANK, zalo: "0388205003" };
+    }
+  } catch (_e) { /* file chưa có hoặc hỏng -> tạo mã mới bên dưới */ }
+  const code = generatePurchaseCode();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const temp = `${filePath}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ code, machineId: getMachineId(), createdAt: Date.now() }, null, 2), "utf8");
+    fs.renameSync(temp, filePath);
+  } catch (_e) { /* vẫn trả mã cho phiên này; lần mở sau sẽ tạo lại nếu ghi file thất bại */ }
+  return { code, amount: PURCHASE_PRICE_VND, ...PURCHASE_BANK, zalo: "0388205003" };
+}
 module.exports = {
   getMachineId: getMachineId,
   getActivationFingerprint: getActivationFingerprint,
   verifyActivationKey: verifyActivationKey,
   checkSavedLicense: checkSavedLicense,
   activateAndSaveLicense: activateAndSaveLicense,
-  clearSavedLicense: clearSavedLicense
+  clearSavedLicense: clearSavedLicense,
+  getOrCreatePurchaseCode: getOrCreatePurchaseCode,
+  PURCHASE_PRICE_VND: PURCHASE_PRICE_VND
 };

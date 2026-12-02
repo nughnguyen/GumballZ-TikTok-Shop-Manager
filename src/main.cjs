@@ -256,6 +256,7 @@ ipcMain.handle('jobs:add', async (_e, input) => {
 ipcMain.handle('jobs:cancel', async (_e, id) => { const job=db.jobs.find(item=>item.id===id); if (!job) return false; if (activeJobs.has(id) || job.publishAttempted) throw new Error('This job is already running or submitted and cannot be cancelled here.'); job.status='cancelled'; job.message='Cancelled by user.'; await saveDb(); sendSnapshot(); return true; });
 ipcMain.handle('app:connectivity', () => ({ callbackUrl:`http://127.0.0.1:${CALLBACK_PORT}/oauth/callback`, workers:GLOBAL_WORKERS }));
 ipcMain.handle('license:machine-id', () => ({ machineId: license.getMachineId() }));
+ipcMain.handle('license:purchase-code', () => license.getOrCreatePurchaseCode(app.getPath('userData')));
 ipcMain.handle('license:status', () => license.checkSavedLicense(app.getPath('userData')));
 ipcMain.handle('license:activate', async (_event, key) => {
   const result = license.activateAndSaveLicense(app.getPath('userData'), String(key || '').trim());
@@ -264,38 +265,6 @@ ipcMain.handle('license:activate', async (_event, key) => {
     catch (error) { return { valid: false, reason: `License accepted, but the manager could not start: ${error.message}` }; }
   }
   return { valid: Boolean(result.valid), reason: result.reason || '', plan: result.plan || '' };
-});
-ipcMain.handle('license:purchase', async () => {
-  const siteUrl = String(process.env.GUMBALLZ_WEBSITE_URL || 'https://gumballzhub.vercel.app').replace(/\/+$/, '');
-  const created = await fetch(`${siteUrl}/api/app-licenses/orders`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ productId: 'gumballz-tiktok-shop-manager', machineId: license.getMachineId() }),
-    signal: AbortSignal.timeout(20000),
-  });
-  const order = await created.json().catch(() => null);
-  if (!created.ok || !order?.success || !order.id || !order.activationToken || !order.paymentUrl) throw new Error(order?.error || 'Could not create the activation order.');
-  const checkout = new URL(order.paymentUrl, siteUrl);
-  if (checkout.origin !== new URL(siteUrl).origin) throw new Error('The checkout URL is not on the configured GumballZ website.');
-  await shell.openExternal(checkout.toString());
-  const deadline = Date.now() + 10 * 60 * 1000;
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 5000));
-    const response = await fetch(`${siteUrl}/api/app-licenses/status?id=${encodeURIComponent(order.id)}`, {
-      headers: { 'x-activation-token': order.activationToken },
-      cache: 'no-store', signal: AbortSignal.timeout(15000),
-    });
-    const status = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(status?.error || 'Could not check the license payment.');
-    if (status?.status === 'success' && typeof status.key === 'string') {
-      const result = license.activateAndSaveLicense(app.getPath('userData'), status.key);
-      if (!result.valid) throw new Error(result.reason || 'The server returned a license this app could not validate.');
-      await startManager();
-      if (activationWindow && !activationWindow.isDestroyed()) activationWindow.close();
-      return { valid: true };
-    }
-    if (status?.status === 'late_payment' || status?.status === 'failed') throw new Error('This order expired or failed. Create a new order after checking the bank transfer.');
-  }
-  throw new Error('Payment has not been confirmed yet. If you already transferred, wait briefly and try opening the app again.');
 });
 ipcMain.handle('license:copy-machine-id', (_event, value) => { clipboard.writeText(String(value || license.getMachineId())); return true; });
 ipcMain.handle('external:open', async (_event, value) => {

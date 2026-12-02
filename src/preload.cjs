@@ -12,9 +12,9 @@ contextBridge.exposeInMainWorld('shopManager', {
   connectivity: () => ipcRenderer.invoke('app:connectivity'),
   onDataChanged: callback => ipcRenderer.on('data:changed', (_event, data) => callback(data)),
   getMachineId: () => ipcRenderer.invoke('license:machine-id'),
+  getPurchaseCode: () => ipcRenderer.invoke('license:purchase-code'),
   getLicenseStatus: () => ipcRenderer.invoke('license:status'),
   activateLicense: key => ipcRenderer.invoke('license:activate', key),
-  purchaseLicense: () => ipcRenderer.invoke('license:purchase'),
   copyMachineId: value => ipcRenderer.invoke('license:copy-machine-id', value),
   openExternal: url => ipcRenderer.invoke('external:open', url)
 });
