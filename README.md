@@ -62,6 +62,8 @@ Bấm **＋ Kết nối nhiều kênh** ở tab ① và nhập số tab Chrome c
 
 **Trình duyệt mở cửa sổ đăng nhập**: app tìm Google Chrome theo thứ tự — đường dẫn cài đặt thường gặp → `where chrome` → registry App Paths — nếu máy không có Chrome thì dùng **Cốc Cốc** (cũng là Chromium, mở được hồ sơ riêng như Chrome). Tab ① hiện rõ trình duyệt nào đã tìm thấy và đường dẫn của nó để dễ chẩn đoán. Khi mở trình duyệt, app chờ ~1,2 giây để chắc cửa sổ còn sống: nếu trình duyệt thoát ngay thì báo lỗi thật kèm mã thoát và đường dẫn, thay vì báo "đã mở" giả. App chỉ chạy 1 bản cùng lúc (mở thêm thì bản cũ hiện lên) để không tranh cổng ủy quyền `127.0.0.1:42879`; nếu cổng này bị chiếm thì tab ① hiện cảnh báo đỏ và ủy quyền sẽ không nhận callback cho tới khi tắt bản app kia.
 
+**Hồ sơ Chrome lỗi**: Chrome báo "Profile error occurred" hoặc mở lên không hiện tab thường do hồ sơ slot bị hỏng/kẹt khóa (đóng cửa sổ đột ngột, bấm kết nối nhiều lần tích cả chục slot). Bấm **“Dọn dẹp hồ sơ Chrome lỗi”** ở tab ① (tắt hết cửa sổ Chrome trước) để xóa các hồ sơ chờ lỗi và file khóa cũ, rồi kết nối lại với 1–2 tab. Bấm “Kết nối nhiều kênh” khi đã có hồ sơ chờ thì app mở lại các hồ sơ đó thay vì cấp slot mới.
+
 Tài khoản kết nối 1 kênh kiểu cũ (dùng Chrome mặc định) chưa gắn hồ sơ riêng nên nút Mở Chrome sẽ mở TikTok trên trình duyệt mặc định.
 
 ## AI viết caption

@@ -239,6 +239,7 @@ $('#connectManyBtn').onclick=async()=>{
   try{ toast(await api.connectManyCreators(count)); await refresh(); }catch(e){ toast(e.message,true); }
 };
 $('#arrangeChromeBtn').onclick=async()=>{ try{ toast(await api.arrangeChromeWindows()); }catch(e){ toast(e.message,true); } };
+$('#cleanupChromeBtn').onclick=async()=>{ const b=$('#cleanupChromeBtn'); b.disabled=true; try{ toast(await api.cleanupChromeProfiles()); await refresh(); }catch(e){ toast(e.message,true); } finally{ b.disabled=false; } };
 $('#clearProxyBtn').onclick=async()=>{try{await api.saveSettings({appKey:$('#appKey').value,clearProxy:true});$('#proxyUrl').value='';await refresh();toast('Proxy removed; direct connection is active.');}catch(e){toast(e.message,true);}};
 $('#copyDonateAccount').onclick=async()=>{try{await api.copyMachineId('0388205003');toast('Đã sao chép số tài khoản OCB.');}catch(e){toast(e.message,true);}};
 $('#checkUpdateBtn').onclick=async()=>{try{const r=await api.checkForUpdates();if(r.error)toast(r.error,true);else if(r.action==='update')toast(`Đang mở trang tải bản ${r.latestVersion}.`);else if(r.action==='installing')toast(`Đang cài đặt bản ${r.latestVersion}, app sẽ tự mở lại.`);else if(r.action==='downloaded')toast(`Đã tải xong bản ${r.latestVersion}, file lưu ở ${r.filePath||'thư mục bạn đã chọn'}.`);else if(r.action==='skipped')toast(`Đã bỏ qua phiên bản ${r.latestVersion}.`);else if(r.skipped)toast(`Đã có bản ${r.latestVersion} nhưng bạn đã chọn bỏ qua.`);else toast(`Bạn đang dùng bản mới nhất (${r.currentVersion}).`);}catch(e){toast(e.message,true);}};

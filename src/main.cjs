@@ -666,7 +666,15 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
   const rects = computeTile(n);
   if (!db.settings.appKey || !db.settings.secretCipher) {
     const added = [];
-    for (let i = 0; i < n; i++) {
+    // Đã có hồ sơ chờ thì mở lại các hồ sơ đó trước (không cấp slot mới
+    // vô tội vạ — trước đây mỗi lần bấm lại cấp thêm slot mới nên user
+    // tích cả chục hồ sơ lỗi mà tab vẫn không hiện).
+    const reuse = pending.slice(0, n);
+    for (const slot of reuse) {
+      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[opened.length] }); opened.push(slot); }
+      catch (error) { throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+    }
+    for (let i = opened.length; i < n; i++) {
       const slot = allocateChromeSlot();
       try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[i] }); opened.push(slot); added.push(slot); }
       catch (error) {
@@ -701,6 +709,32 @@ ipcMain.handle('creator:completePendingAuth', async () => {
   // nguyên để bấm lại được).
   db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
   return `Đã mở trang ủy quyền TikTok Shop trên ${slots.length} hồ sơ Chrome (${slots.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app.`;
+});
+// Dọn dẹp hồ sơ Chrome lỗi: Chrome báo "Profile error occurred" hay mở
+// lên không hiện tab thường do hồ sơ slot bị hỏng/kẹt khóa (đóng cửa sổ
+// đột ngột, mở quá nhiều slot). Hồ sơ chờ chỉ chứa phiên đăng nhập TikTok
+// chưa ủy quyền nên xóa an toàn — đăng nhập lại là xong. Hồ sơ của tài
+// khoản đã kết nối thì chỉ xóa file khóa, giữ nguyên thư mục.
+ipcMain.handle('chrome:cleanupProfiles', async () => {
+  const pending = [...(db.settings.pendingChromeProfiles || [])];
+  let removedDirs = 0, stuckDirs = 0, removedLocks = 0;
+  for (const slot of pending) {
+    try { fsSync.rmSync(chromeUserDataDir(slot), { recursive: true, force: true }); removedDirs++; allocatedChromeSlots.delete(slot); }
+    catch { stuckDirs++; }
+  }
+  const lockNames = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile'];
+  for (const account of db.accounts) {
+    if (!account.chromeProfile) continue;
+    const dir = chromeUserDataDir(account.chromeProfile);
+    for (const name of lockNames) {
+      try { if (fsSync.existsSync(path.join(dir, name))) { fsSync.unlinkSync(path.join(dir, name)); removedLocks++; } } catch {}
+    }
+  }
+  db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
+  let msg = `Đã dọn ${removedDirs} hồ sơ Chrome chờ ủy quyền và ${removedLocks} file khóa cũ.`;
+  if (stuckDirs) msg += ` Còn ${stuckDirs} hồ sơ chưa xóa được vì Chrome đang giữ — tắt hết cửa sổ Chrome rồi bấm dọn dẹp lại.`;
+  msg += ' Bấm “Kết nối nhiều kênh” lại với 1–2 tab để đăng nhập lại từ đầu.';
+  return msg;
 });
 // Sắp xếp lại các cửa sổ Chrome đang mở của app thành lưới nhỏ gọn.
 ipcMain.handle('chrome:arrange', async () => {
