@@ -9,6 +9,12 @@ The app accepts only machine-bound `GumballZ-TT-` keys signed by this app's sepa
 The activation window shows a fixed-price OCB VietQR at the top: exactly **299.000đ** for a permanent key. The transfer content is a random code (for example `GZTT-XXXXXX`) generated once on that machine and stored in `purchase-code.json` under the app's userData folder, so closing and reopening the app keeps the same code for the admin to match the bill. The user transfers exactly 299.000đ with that code, screenshots the successful bill, and sends it to Zalo Admin **0388205003** together with the displayed Machine ID to receive a permanent `GumballZ-TT-` key.
 
 After activation, the any-amount OCB donate QR sits at the very bottom of the main window, together with support contacts (Zalo Admin 0388205003, Discord, Telegram).
+
+## Updates
+
+Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it asks whether to download it now or skip that version (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
+
+Note: the repository is currently private, so the anonymous GitHub Releases check only works once the repository is public; until then the check reports that it cannot reach the update server.
 ## Current status
 
 The source tree is being built around TikTok Shop Partner APIs, not browser automation. The recovered Muse source has a TikTok Studio DOM-automation flow; this app does not use it. Live use requires your own TikTok Shop Partner Center app with Creator authorization and approved video/product scopes. Do not paste `app_secret` or access tokens into chat or source files.

@@ -1,0 +1,81 @@
+'use strict';
+// Kiểm tra cập nhật qua GitHub Releases, không dùng electron-updater.
+// Module thuần Node để có thể kiểm thử trực tiếp bằng node.
+const fs = require('fs');
+const path = require('path');
+
+const REPO = 'nughnguyen/GumballZ-TikTok-Shop-Manager';
+const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+
+// So sánh 2 số phiên bản dạng x.y.z (có hoặc không có tiền tố v). Trả về
+// -1 nếu a < b, 0 nếu bằng nhau, 1 nếu a > b.
+function compareVersions(a, b) {
+  const parse = value => String(value || '').replace(/^[vV]/, '').split('.').map(part => {
+    const n = Number.parseInt(part, 10);
+    return Number.isFinite(n) ? n : 0;
+  });
+  const left = parse(a);
+  const right = parse(b);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const l = left[i] || 0;
+    const r = right[i] || 0;
+    if (l < r) return -1;
+    if (l > r) return 1;
+  }
+  return 0;
+}
+
+function getSkipFilePath(userDataDir) {
+  return path.join(String(userDataDir || ''), 'update-skip.json');
+}
+
+function getSkippedVersion(userDataDir) {
+  try {
+    const stored = JSON.parse(fs.readFileSync(getSkipFilePath(userDataDir), 'utf8'));
+    const version = String((stored && stored.version) || '').trim().replace(/^[vV]/, '');
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : '';
+  } catch (_e) { return ''; }
+}
+
+function saveSkippedVersion(userDataDir, version) {
+  const clean = String(version || '').trim().replace(/^[vV]/, '');
+  if (!/^\d+\.\d+\.\d+$/.test(clean)) return false;
+  try {
+    const dir = String(userDataDir || '');
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = getSkipFilePath(dir);
+    const temp = `${filePath}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ version: clean, skippedAt: Date.now() }, null, 2), 'utf8');
+    fs.renameSync(temp, filePath);
+    return true;
+  } catch (_e) { return false; }
+}
+
+// Trả về { updateAvailable, latestVersion, currentVersion, downloadUrl, releaseUrl }
+// hoặc { updateAvailable: false, error } khi không lấy được thông tin release,
+// hoặc { updateAvailable: false, skipped: true, ... } khi user đã bỏ qua bản đó.
+async function checkForUpdate({ currentVersion, userDataDir, apiUrl = process.env.GUMBALLZ_UPDATE_API_URL || RELEASES_API }) {
+  const skipped = getSkippedVersion(userDataDir);
+  let response;
+  try {
+    response = await fetch(apiUrl, {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'GumballZ-TikTok-Shop-Manager' },
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch (error) {
+    return { updateAvailable: false, error: `Không kết nối được máy chủ cập nhật: ${error.message}` };
+  }
+  if (!response.ok) return { updateAvailable: false, error: `Máy chủ cập nhật trả về mã ${response.status}.` };
+  const release = await response.json().catch(() => null);
+  const latestVersion = String((release && release.tag_name) || '').replace(/^[vV]/, '');
+  if (!/^\d+\.\d+\.\d+$/.test(latestVersion)) return { updateAvailable: false, error: 'Bản release mới nhất không có số phiên bản hợp lệ.' };
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const exe = assets.find(asset => /\.exe$/i.test(String(asset.name || '')));
+  const downloadUrl = (exe && exe.browser_download_url) || release.html_url || '';
+  const cleanCurrent = String(currentVersion || '').replace(/^[vV]/, '');
+  if (compareVersions(latestVersion, cleanCurrent) <= 0) return { updateAvailable: false, latestVersion, currentVersion: cleanCurrent, downloadUrl };
+  if (skipped && compareVersions(latestVersion, skipped) === 0) return { updateAvailable: false, skipped: true, latestVersion, currentVersion: cleanCurrent, downloadUrl };
+  return { updateAvailable: true, latestVersion, currentVersion: cleanCurrent, downloadUrl, releaseUrl: release.html_url || '' };
+}
+
+module.exports = { compareVersions, getSkippedVersion, saveSkippedVersion, checkForUpdate };

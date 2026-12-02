@@ -8,6 +8,7 @@ const { spawn } = require('child_process');
 const fsSync = require('fs');
 const { TikTokShopClient } = require('./tiktok-shop-api.cjs');
 const license = require('./gumballz-license.cjs');
+const updateCheck = require('./update-check.cjs');
 const { normalizeProxyUri, configureProxy } = require('./proxy-dispatcher.cjs');
 
 const CALLBACK_PORT = 42879;
@@ -190,12 +191,50 @@ async function startManager() {
     startCallbackServer();
     createWindow();
     schedulerTimer = setInterval(() => tick().catch(console.error), TICK_MS);
+    // Kiểm tra cập nhật 1 lần sau khi mở app; chỉ hiện hộp thoại khi có bản mới
+    // và user chưa bỏ qua bản đó.
+    setTimeout(() => promptForUpdate(false).catch(console.error), 8000);
   } catch (error) { managerStarted = false; throw error; }
 }function createWindow() {
   win = new BrowserWindow({ width: 1360, height: 900, minWidth: 1020, minHeight: 700, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   win.loadFile(path.join(__dirname, 'index.html'));
   win.once('ready-to-show', () => win.show());
 }
+
+// Hỏi user cập nhật khi có bản mới, hoặc bỏ qua riêng phiên bản đó.
+// manual=true: hiện cả thông báo khi đã là bản mới nhất / khi đã bỏ qua bản mới.
+async function promptForUpdate(manual = false) {
+  if (!win || win.isDestroyed()) return { checked: false };
+  const result = await updateCheck.checkForUpdate({ currentVersion: app.getVersion(), userDataDir: app.getPath('userData') });
+  if (result.error) {
+    if (manual) await dialog.showMessageBox(win, { type: 'warning', title: 'Kiểm tra cập nhật', message: `Không kiểm tra được cập nhật: ${result.error}`, buttons: ['Đóng'] });
+    return { ...result, action: 'error' };
+  }
+  if (!result.updateAvailable) return { ...result, action: result.skipped ? 'skipped-version' : 'up-to-date' };
+  const choice = await dialog.showMessageBox(win, {
+    type: 'info',
+    title: 'Có bản cập nhật mới',
+    message: `GumballZ TikTok Shop Manager ${result.latestVersion} đã có (bạn đang dùng ${result.currentVersion}).`,
+    detail: 'Bấm Cập nhật ngay để tải bản cài đặt mới, hoặc Bỏ qua phiên bản này để app không hỏi lại cho bản này nữa.',
+    buttons: ['Cập nhật ngay', 'Bỏ qua phiên bản này', 'Để sau'],
+    defaultId: 0,
+    cancelId: 2
+  });
+  if (choice.response === 0) {
+    if (result.downloadUrl) await shell.openExternal(result.downloadUrl);
+    return { ...result, action: 'update' };
+  }
+  if (choice.response === 1) {
+    updateCheck.saveSkippedVersion(app.getPath('userData'), result.latestVersion);
+    return { ...result, action: 'skipped' };
+  }
+  return { ...result, action: 'later' };
+}
+
+ipcMain.handle('update:check', async () => {
+  const result = await promptForUpdate(true);
+  return { action: result.action || '', latestVersion: result.latestVersion || '', currentVersion: result.currentVersion || app.getVersion(), error: result.error || '', skipped: Boolean(result.skipped) };
+});
 
 ipcMain.handle('snapshot:get', () => snapshot());
 ipcMain.handle('settings:save', async (_e, input) => {
