@@ -56,7 +56,7 @@ App chia thành 6 tab, mỗi tab làm 1 việc:
 
 ## Đăng nhập nhiều kênh bằng Chrome
 
-Bấm **＋ Kết nối nhiều kênh** ở tab ① và nhập số tab Chrome cần mở (tối đa 10 tab/lần). Mỗi tab mở 1 cửa sổ Chrome với 1 hồ sơ riêng (slot-1, slot-2, …) để đăng nhập nhiều tài khoản TikTok cùng lúc mà phiên không lẫn nhau.
+Bấm **＋ Kết nối nhiều kênh** ở tab ① và nhập số tab Chrome cần mở (tối đa 10 tab/lần). Mỗi tab mở 1 cửa sổ Chrome **nhỏ** với 1 hồ sơ riêng (slot-1, slot-2, …), các cửa sổ tự xếp gọn thành lưới vừa màn hình để đăng nhập nhiều tài khoản TikTok cùng lúc mà phiên không lẫn nhau. Về sau, nếu các cửa sổ bị xê dịch, bấm nút **⊞ Sắp xếp lại các cửa sổ Chrome** ở tab ① để app xếp lại toàn bộ cửa sổ Chrome của nó (hồ sơ đang chờ ủy quyền + hồ sơ của các tài khoản đã kết nối) thành lưới gọn.
 
 **Chưa lưu App Key/Secret thì app không báo lỗi chặn nữa**: bấm kết nối vẫn mở các tab Chrome vào đúng trang đăng nhập TikTok (`tiktok.com/login`) để đăng nhập từng tài khoản trước; các hồ sơ này được lưu lại chờ ủy quyền. Sau đó lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm **Hoàn tất ủy quyền** (hiện ở tab ① khi có hồ sơ chờ) — app mở trang ủy quyền TikTok Shop ngay trên các hồ sơ đã đăng nhập nên chỉ cần bấm đồng ý, tài khoản tự lưu vào app kèm hồ sơ Chrome của nó. Về sau bấm **Mở Chrome** ở kênh nào là Chrome mở lên đã đăng nhập đúng tài khoản đó.
 

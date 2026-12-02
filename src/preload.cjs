@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('shopManager', {
   connectCreator: () => ipcRenderer.invoke('creator:connect'),
   connectManyCreators: count => ipcRenderer.invoke('creator:connectMany', count),
   completePendingAuth: () => ipcRenderer.invoke('creator:completePendingAuth'),
+  arrangeChromeWindows: () => ipcRenderer.invoke('chrome:arrange'),
   openCreatorChrome: id => ipcRenderer.invoke('creator:openChrome', id),
   disconnectCreator: id => ipcRenderer.invoke('creator:disconnect', id),
   listProducts: id => ipcRenderer.invoke('products:list', id),
