@@ -10,6 +10,7 @@ const { TikTokShopClient } = require('./tiktok-shop-api.cjs');
 const license = require('./gumballz-license.cjs');
 const updateCheck = require('./update-check.cjs');
 const csvImport = require('./csv-import.cjs');
+const aiCaption = require('./ai-caption.cjs');
 const { normalizeProxyUri, configureProxy } = require('./proxy-dispatcher.cjs');
 
 const CALLBACK_PORT = 42879;
@@ -19,6 +20,7 @@ let win, activationWindow, callbackServer, db, dbPath;
 let tray = null;
 let appQuitting = false;
 const oauthStates = new Map();
+const allocatedChromeSlots = new Set();
 let schedulerTimer = null;
 let licenseTimer = null;
 let licenseExpiredNotified = false;
@@ -51,7 +53,7 @@ async function loadDb() {
   for (const job of db.jobs) if (['uploading','prechecking','publishing'].includes(job.status)) { job.status = job.publishAttempted ? 'needs_review' : 'paused'; job.message = 'App closed while this task was running; inspect TikTok Shop before retrying.'; }
   await saveDb();
 }
-function safeAccount(account) { return { id: account.id, openId: account.openId, name: account.name || account.openId, scopes: account.scopes || [], connectedAt: account.connectedAt, status: account.status || 'connected' }; }
+function safeAccount(account) { return { id: account.id, openId: account.openId, name: account.name || account.openId, scopes: account.scopes || [], connectedAt: account.connectedAt, status: account.status || 'connected', chromeProfile: account.chromeProfile || '' }; }
 function apiFor(account) {
   const settings = db.settings;
   const token = unprotect(account.tokenCipher);
@@ -70,7 +72,7 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
+function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher) }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
 function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
 }
@@ -244,8 +246,8 @@ function startCallbackServer() {
     const url = new URL(req.url, `http://127.0.0.1:${CALLBACK_PORT}`);
     if (url.pathname !== '/oauth/callback') { res.writeHead(404); return res.end('Not found'); }
     const state = url.searchParams.get('state') || '';
-    const issuedAt = oauthStates.get(state);
-    if (!issuedAt || Date.now() - issuedAt > 10 * 60 * 1000) { oauthStates.delete(state); res.writeHead(400, { 'content-type':'text/plain; charset=utf-8' }); return res.end('Invalid or expired authorization state. You may close this page and try again.'); }
+    const entry = oauthStates.get(state);
+    if (!entry || Date.now() - entry.issuedAt > 10 * 60 * 1000) { oauthStates.delete(state); res.writeHead(400, { 'content-type':'text/plain; charset=utf-8' }); return res.end('Invalid or expired authorization state. You may close this page and try again.'); }
     oauthStates.delete(state);
     const code = url.searchParams.get('code');
     try {
@@ -258,6 +260,7 @@ function startCallbackServer() {
       const id = String(token.open_id || crypto.randomUUID());
       let account = db.accounts.find(item => item.openId === id);
       if (!account) { account = { id: crypto.randomUUID(), openId: id, name: id, connectedAt: Date.now(), status: 'connected' }; db.accounts.push(account); }
+      if (entry.chromeProfile) account.chromeProfile = entry.chromeProfile;
       await persistToken(account, token);
       res.writeHead(200, { 'content-type':'text/html; charset=utf-8' }); res.end('<h2>Tài khoản TikTok Shop đã kết nối.</h2><p>Thông tin đăng nhập đã được lưu an toàn trong GumballZ TikTok Shop Manager. Bạn có thể quay lại ứng dụng.</p>');
       sendSnapshot();
@@ -265,23 +268,47 @@ function startCallbackServer() {
   });
   callbackServer.listen(CALLBACK_PORT, '127.0.0.1');
 }
+function findChromeExe() {
+  if (process.platform !== 'win32') return null;
+  const candidates = [
+    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe')
+  ].filter(Boolean);
+  return candidates.find(candidate => fsSync.existsSync(candidate)) || null;
+}
+// Mỗi tài khoản đăng nhập nhiều tab dùng 1 hồ sơ Chrome riêng (thư mục
+// user-data riêng dưới userData của app) để phiên TikTok không lẫn nhau.
+// Slot được cấp phát trong bộ nhớ để 2 cửa sổ mở cùng lúc không trùng nhau.
+function allocateChromeSlot() {
+  const base = path.join(app.getPath('userData'), 'chrome-profiles');
+  let n = 1;
+  while (allocatedChromeSlots.has(`slot-${n}`) || fsSync.existsSync(path.join(base, `slot-${n}`))) n++;
+  allocatedChromeSlots.add(`slot-${n}`);
+  return `slot-${n}`;
+}
+function chromeUserDataDir(slot) { return path.join(app.getPath('userData'), 'chrome-profiles', slot); }
+async function launchChromeProfile({ slot, url }) {
+  const chrome = findChromeExe();
+  if (!chrome) { await shell.openExternal(url); return 'Không tìm thấy Chrome trên máy, đã mở trang ủy quyền trên trình duyệt mặc định.'; }
+  await new Promise((resolve, reject) => {
+    const child = spawn(chrome, [`--user-data-dir=${chromeUserDataDir(slot)}`, '--no-first-run', '--no-default-browser-check', '--new-window', url], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('error', reject);
+    child.once('spawn', resolve);
+    child.unref();
+  });
+  return `Đã mở Chrome (hồ sơ ${slot}).`;
+}
 async function openAuthorizationTab(url) {
-  if (process.platform === 'win32') {
-    const candidates = [
-      path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe')
-    ].filter(Boolean);
-    const chrome = candidates.find(candidate => fsSync.existsSync(candidate));
-    if (chrome) {
-      await new Promise((resolve, reject) => {
-        const child = spawn(chrome, ['--new-tab', url], { detached: true, stdio: 'ignore', windowsHide: true });
-        child.once('error', reject);
-        child.once('spawn', resolve);
-        child.unref();
-      });
-      return 'Đã mở tab đăng nhập/ủy quyền TikTok Shop trong Chrome. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
-    }
+  const chrome = findChromeExe();
+  if (chrome) {
+    await new Promise((resolve, reject) => {
+      const child = spawn(chrome, ['--new-tab', url], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.once('error', reject);
+      child.once('spawn', resolve);
+      child.unref();
+    });
+    return 'Đã mở tab đăng nhập/ủy quyền TikTok Shop trong Chrome. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
   }
   await shell.openExternal(url);
   return 'Đã mở trang đăng nhập/ủy quyền TikTok Shop trong trình duyệt mặc định. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
@@ -455,11 +482,41 @@ ipcMain.handle('settings:save', async (_e, input) => {
 ipcMain.handle('creator:connect', async () => {
   if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Save your Partner Center App Key and App Secret first.');
   const state = crypto.randomBytes(24).toString('hex');
-  oauthStates.set(state, Date.now());
+  oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: null });
   const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
   auth.searchParams.set('app_key', db.settings.appKey); auth.searchParams.set('state', state);
   try { return await openAuthorizationTab(auth.toString()); }
   catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome or the default browser: ${error.message}`); }
+});
+// Kết nối nhiều kênh cùng lúc: mỗi kênh mở 1 cửa sổ Chrome với hồ sơ riêng
+// (slot-1, slot-2, ...) để đăng nhập nhiều tài khoản TikTok không lẫn phiên.
+// State mã hoá slot để lúc callback về, app gắn đúng hồ sơ Chrome cho tài khoản.
+ipcMain.handle('creator:connectMany', async (_e, count) => {
+  if (!db.settings.appKey || !db.settings.secretCipher) throw new Error('Save your Partner Center App Key and App Secret first.');
+  const n = Math.max(1, Math.min(10, Number(count) || 1));
+  const opened = [];
+  for (let i = 0; i < n; i++) {
+    const slot = allocateChromeSlot();
+    const state = `${slot}:${crypto.randomBytes(24).toString('hex')}`;
+    oauthStates.set(state, { issuedAt: Date.now(), chromeProfile: slot });
+    const auth = new URL('https://shop.tiktok.com/alliance/creator/auth');
+    auth.searchParams.set('app_key', db.settings.appKey); auth.searchParams.set('state', state);
+    try { await launchChromeProfile({ slot, url: auth.toString() }); opened.push(slot); }
+    catch (error) { oauthStates.delete(state); throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+  }
+  return `Đã mở ${opened.length} cửa sổ Chrome, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Đăng nhập từng tài khoản TikTok rồi bấm ủy quyền; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
+});
+// Mở Chrome đúng tài khoản đã chọn: dùng lại hồ sơ Chrome đã gắn lúc ủy quyền
+// nên TikTok mở lên đã đăng nhập đúng tài khoản đó.
+ipcMain.handle('creator:openChrome', async (_e, id) => {
+  const account = db.accounts.find(item => item.id === id);
+  if (!account) throw new Error('Creator account not found.');
+  if (account.chromeProfile) {
+    await launchChromeProfile({ slot: account.chromeProfile, url: 'https://www.tiktok.com/' });
+    return `Đã mở Chrome với hồ sơ của tài khoản ${account.name || account.openId}.`;
+  }
+  await shell.openExternal('https://www.tiktok.com/');
+  return 'Tài khoản này kết nối từ trước nên chưa gắn hồ sơ Chrome riêng; đã mở TikTok trên trình duyệt mặc định. Kết nối lại bằng “Kết nối nhiều kênh” để gắn hồ sơ riêng.';
 });
 ipcMain.handle('creator:disconnect', async (_e, id) => { db.accounts = db.accounts.filter(account => account.id !== id); await saveDb(); sendSnapshot(); return true; });
 ipcMain.handle('products:list', async (_e, id) => {
@@ -500,6 +557,63 @@ ipcMain.handle('import:csv', async () => {
   return { canceled: false, total: table.rows.length, created: created.length, failed };
 });
 ipcMain.handle('jobs:cancel', async (_e, id) => { const job=db.jobs.find(item=>item.id===id); if (!job) return false; if (activeJobs.has(id) || job.publishAttempted) throw new Error('This job is already running or submitted and cannot be cancelled here.'); job.status='cancelled'; job.message='Cancelled by user.'; await saveDb(); sendSnapshot(); return true; });
+// Sửa video đã lên lịch (chưa đăng): caption, sản phẩm, tên giỏ hàng, giờ đăng.
+ipcMain.handle('jobs:update', async (_e, id, changes) => {
+  const job = db.jobs.find(item => item.id === id);
+  if (!job) throw new Error('Job not found.');
+  if (!['scheduled', 'paused'].includes(job.status)) throw new Error('Chỉ sửa được video đang chờ lịch, chưa đăng.');
+  if (changes.caption !== undefined) {
+    if (!String(changes.caption).trim()) throw new Error('Caption is required.');
+    job.caption = String(changes.caption).slice(0, 4000);
+  }
+  if (changes.productId !== undefined) {
+    if (!String(changes.productId).trim()) throw new Error('Product is required.');
+    job.productId = String(changes.productId);
+    if (changes.productName !== undefined) job.productName = String(changes.productName);
+  }
+  if (changes.anchorTitle !== undefined) {
+    if ([...changes.anchorTitle].length > 29 || /[^\p{L}\p{N}\s]/u.test(changes.anchorTitle)) throw new Error('Anchor title must be 29 characters or fewer and contain only letters, numbers, or spaces.');
+    job.anchorTitle = String(changes.anchorTitle).trim();
+  }
+  if (changes.scheduledAt !== undefined) {
+    const when = Number(changes.scheduledAt);
+    if (!Number.isFinite(when) || when < Date.now() - 10000) throw new Error('Choose a future schedule time.');
+    job.scheduledAt = when;
+  }
+  if (changes.aiGenerated !== undefined) job.aiGenerated = Boolean(changes.aiGenerated);
+  job.updatedAt = Date.now();
+  await saveDb(); sendSnapshot(); return job;
+});
+// Xoá video khỏi hàng đợi (chỉ xoá được video chưa chạy hoặc đã thất bại/huỷ).
+ipcMain.handle('jobs:delete', async (_e, ids) => {
+  const list = Array.isArray(ids) ? ids : [ids];
+  let removed = 0;
+  for (const id of list) {
+    const job = db.jobs.find(item => item.id === id);
+    if (!job) continue;
+    if (activeJobs.has(id) || ['uploading', 'prechecking', 'publishing', 'processing'].includes(job.status) || job.publishAttempted) throw new Error(`Không xoá được video "${job.filename}" vì đang chạy hoặc đã gửi đăng.`);
+    db.jobs = db.jobs.filter(item => item.id !== id); removed++;
+  }
+  await saveDb(); sendSnapshot(); return removed;
+});
+// Cấu hình AI viết caption: Gemini miễn phí hoặc API tương thích OpenAI.
+// API key lưu mã hóa bằng Windows credential encryption, không lưu dạng text.
+ipcMain.handle('ai:save', async (_e, input) => {
+  const provider = String(input?.provider || 'gemini');
+  if (!['gemini', 'openai'].includes(provider)) throw new Error('AI provider must be gemini or openai.');
+  db.settings.aiProvider = provider;
+  db.settings.aiModel = String(input?.model || '').trim() || (provider === 'gemini' ? 'gemini-2.0-flash' : 'gpt-4o-mini');
+  db.settings.aiBaseUrl = String(input?.baseUrl || '').trim();
+  const apiKey = String(input?.apiKey || '').trim();
+  if (apiKey) db.settings.aiKeyCipher = protect({ apiKey });
+  await saveDb(); sendSnapshot();
+  return { aiProvider: db.settings.aiProvider, aiModel: db.settings.aiModel, aiBaseUrl: db.settings.aiBaseUrl, aiConfigured: Boolean(db.settings.aiKeyCipher) };
+});
+ipcMain.handle('ai:generate', async (_e, input) => {
+  const saved = unprotect(db.settings.aiKeyCipher) || {};
+  if (!saved.apiKey) throw new Error('Chưa lưu API key AI. Nhập key ở mục Giỏ hàng & AI rồi bấm Lưu cấu hình AI.');
+  return { caption: await aiCaption.generateCaption({ provider: db.settings.aiProvider || 'gemini', model: db.settings.aiModel || 'gemini-2.0-flash', baseUrl: db.settings.aiBaseUrl || '', apiKey: saved.apiKey, productName: String(input?.productName || ''), videoName: String(input?.videoName || ''), style: String(input?.style || 'review'), hashtags: String(input?.hashtags || '') }) };
+});
 ipcMain.handle('app:connectivity', () => ({ callbackUrl:`http://127.0.0.1:${CALLBACK_PORT}/oauth/callback`, workers:GLOBAL_WORKERS }));
 ipcMain.handle('license:machine-id', () => ({ machineId: license.getMachineId() }));
 ipcMain.handle('license:purchase-code', () => license.getOrCreatePurchaseCode(app.getPath('userData')));

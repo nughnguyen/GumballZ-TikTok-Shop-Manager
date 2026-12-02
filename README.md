@@ -41,9 +41,39 @@ The app's scheduler is local: the app must be running and online at the schedule
 
 In **Thiết lập TikTok Shop**, enter an HTTP or HTTPS proxy URL such as `http://user:password@proxy.example:8080`, then save. Proxy credentials are encrypted with the App Secret using Electron `safeStorage`. Leave the field empty to keep the saved proxy; use **Gỡ proxy** to switch back to direct API connections. API calls, token exchange, and token refresh use this proxy. The Chrome authorization tab uses Chrome/Windows' own proxy settings. SOCKS proxies are not supported by this UI.
 
+## Bố cục mới: quản lý video theo từng tài khoản
+
+Màn hình chính chia làm 2 cột: cột trái làm theo từng bước, cột phải là bảng video.
+
+**Cột trái**
+1. **① Kênh TikTok** — bấm vào 1 kênh để chọn và làm việc với kênh đó; bấm "Tất cả tài khoản" để xem toàn bộ video. Mỗi kênh có nút **Mở Chrome** để mở Chrome đúng tài khoản đó (xem mục dưới) và nút ngắt kết nối.
+2. **② Thêm video** — chọn video từ máy cho kênh đang chọn. Mỗi video là 1 thẻ riêng: caption, sản phẩm, giờ đăng riêng, nút ✦ AI viết caption, nút xóa.
+3. **③ Giỏ hàng & AI** — sản phẩm Showcase + tên giỏ hàng chung của kênh đang chọn, và cấu hình AI viết caption.
+4. **④ Lịch đăng** — giờ bắt đầu + giãn cách giữa các video (mặc định 10 phút), tick xác nhận quyền sử dụng video rồi bấm **Xếp video vào lịch**.
+
+**Cột phải**
+- **Tiến trình đăng** — số video đang chờ / đang xử lý / đã đăng / lỗi, kèm thanh tiến trình đã đăng trên tổng số.
+- **Video & lịch đăng** — bảng video với bộ lọc theo trạng thái (Tất cả / Chờ duyệt / Đang xử lý / Đã lên lịch / Đã đăng / Lỗi), ô tìm theo tên video hoặc caption, tick chọn nhiều video để AI viết caption loạt hoặc xóa loạt. Video đang chờ lịch sửa trực tiếp ngay trong bảng: caption, sản phẩm, giờ đăng, rồi bấm **Lưu**; video đã đăng hoặc đang chạy thì không sửa được.
+
+## Đăng nhập nhiều kênh bằng Chrome
+
+Bấm **＋ Kết nối nhiều kênh** và nhập số tab Chrome cần mở (tối đa 10 tab/lần). Mỗi tab mở 1 cửa sổ Chrome với 1 hồ sơ riêng (slot-1, slot-2, …) để đăng nhập nhiều tài khoản TikTok cùng lúc mà phiên không lẫn nhau. Sau khi đăng nhập và bấm ủy quyền trên từng tab, tài khoản tự lưu vào app kèm hồ sơ Chrome của nó — về sau bấm **Mở Chrome** ở kênh đó là Chrome mở lên đã đăng nhập đúng tài khoản đó (mở trang TikTok). Tài khoản kết nối từ trước (nút kết nối 1 kênh, dùng Chrome mặc định) chưa gắn hồ sơ riêng nên nút Mở Chrome sẽ mở TikTok trên trình duyệt mặc định.
+
+## AI viết caption
+
+Ở mục **③ Giỏ hàng & AI**, chọn 1 trong 2 cách:
+- **Gemini — miễn phí**: lấy key miễn phí tại Google AI Studio (aistudio.google.com), dán vào ô API key, model mặc định `gemini-2.0-flash`.
+- **OpenAI-compatible**: dùng key của bạn (OpenAI hoặc bất kỳ API nào tương thích), nhập thêm Base URL nếu không phải `https://api.openai.com/v1`.
+
+Bấm **Lưu cấu hình AI** — key chỉ lưu mã hóa bằng Windows credential encryption trên máy này. Sau đó bấm **✦ AI viết caption** ở từng video, hoặc viết loạt cho các video chưa có caption, hoặc tick chọn video trong bảng rồi bấm **✦ AI viết cho chọn**. AI viết caption tiếng Việt từ tên sản phẩm + phong cách đã chọn + hashtag mặc định, không bịa giá hay công dụng. Caption do AI viết được đánh dấu và job sẽ ghi `aiGenerated` khi đăng.
+
 ## Features in this initial source
 
-- Multi-creator account list using TikTok Shop authorization, with disconnect support.
+- Multi-creator account list using TikTok Shop authorization, with disconnect support and per-account Chrome profiles.
+- Per-account video workspace: add videos per channel, each video with its own caption, product and schedule.
+- Inline editing of scheduled videos (caption, product, schedule) plus bulk select, bulk AI caption and bulk delete.
+- Progress overview: counts by status and a published/total progress bar.
+- AI caption writing with a free Gemini model or the user's own OpenAI-compatible API key.
 - Local video job queue and schedule controls.
 - Eligible product selection per creator from the authorized creator's showcase.
 - Bulk CSV import: one video per row (video, account, caption, product, anchor title, schedule) with per-row error reporting.
@@ -52,7 +82,7 @@ In **Thiết lập TikTok Shop**, enter an HTTP or HTTPS proxy URL such as `http
 
 ## Nhập loạt bằng CSV
 
-For many satellite channels, use **Nhập loạt bằng CSV** in the bulk scheduling panel (or **Tải file mẫu CSV** to download a starter file). Each row is one video job:
+For many satellite channels, use **Nhập loạt bằng CSV** in the **④ Lịch đăng** panel (or **Tải file mẫu CSV** to download a starter file). Each row is one video job:
 
 | Cột | Bắt buộc | Ghi chú |
 | --- | --- | --- |
