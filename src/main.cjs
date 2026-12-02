@@ -19,6 +19,8 @@ let tray = null;
 let appQuitting = false;
 const oauthStates = new Map();
 let schedulerTimer = null;
+let licenseTimer = null;
+let licenseExpiredNotified = false;
 let managerStarted = false;
 let saveChain = Promise.resolve();
 const activeJobs = new Set();
@@ -67,9 +69,31 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)) }; }
+function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
 function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
+}
+// Key dùng thử tự hết hạn ngay cả khi app đang chạy: kiểm tra lại mỗi
+// 30 giây, hết hạn thì dừng lịch đăng, khóa cửa sổ chính và quay về màn
+// nhập key. Key nhập lại được thì manager chạy tiếp bình thường.
+function enforceLicense() {
+  const status = license.checkSavedLicense(app.getPath('userData'));
+  if (status.valid) return true;
+  if (licenseExpiredNotified) return false;
+  licenseExpiredNotified = true;
+  if (schedulerTimer) { clearInterval(schedulerTimer); schedulerTimer = null; }
+  if (licenseTimer) { clearInterval(licenseTimer); licenseTimer = null; }
+  managerStarted = false;
+  if (callbackServer) { try { callbackServer.close(); } catch (_e) { /* bỏ qua */ } callbackServer = null; }
+  notify('Cần kích hoạt lại', status.reason || 'Key đã hết hạn.');
+  (async () => {
+    if (win && !win.isDestroyed()) {
+      try { await dialog.showMessageBox(win, { type: 'warning', title: 'Key đã hết hạn', message: status.reason || 'Key đã hết hạn. Nhập key mới để tiếp tục dùng app.', buttons: ['Nhập key'] }); } catch (_e) { /* bỏ qua */ }
+      if (win && !win.isDestroyed()) { const old = win; win = null; old.destroy(); }
+    }
+    createActivationWindow();
+  })().catch(console.error);
+  return false;
 }
 // Icon khay hệ thống + menu chuột phải. Bấm icon thì mở lại cửa sổ chính.
 function createTray() {
@@ -140,6 +164,7 @@ async function tick() {
     } catch (error) { updateJob(job.id, { lastStatusAt: Date.now(), message: error.message }); }
   }
   const due = db.jobs.filter(job => job.status === 'scheduled' && Number(job.scheduledAt) <= Date.now() && job.consentToPublish === true).sort((a,b)=>Number(a.scheduledAt)-Number(b.scheduledAt));
+  if (due.length && !enforceLicense()) return;
   for (const job of due) {
     if (activeJobs.size >= GLOBAL_WORKERS) break;
     if (activeAccounts.has(job.accountId)) continue;
@@ -196,7 +221,7 @@ async function openAuthorizationTab(url) {
 }
 function createActivationWindow() {
   if (activationWindow && !activationWindow.isDestroyed()) { activationWindow.focus(); return; }
-  activationWindow = new BrowserWindow({ width: 620, height: 900, minWidth: 520, minHeight: 720, resizable: true, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  activationWindow = new BrowserWindow({ width: 620, height: 900, minWidth: 520, minHeight: 720, resizable: true, backgroundColor: '#f1f6f9', show: false, icon: path.join(__dirname, 'assets', 'gumballz-ai-logo.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   activationWindow.loadFile(path.join(__dirname, 'activation.html'));
   activationWindow.once('ready-to-show', () => activationWindow.show());
   activationWindow.on('closed', () => { activationWindow = null; });
@@ -215,12 +240,15 @@ async function startManager() {
     // Tắt được ở ô "Tự mở cùng Windows" trong phần Thiết lập TikTok Shop.
     app.setLoginItemSettings({ openAtLogin: db.settings.autoStart !== false });
     schedulerTimer = setInterval(() => tick().catch(console.error), TICK_MS);
+    // Key dùng thử tự hết hạn: kiểm tra lại mỗi 30 giây, hết hạn thì khóa app.
+    licenseTimer = setInterval(() => enforceLicense(), 30000);
     // Kiểm tra cập nhật 1 lần sau khi mở app; chỉ hiện hộp thoại khi có bản mới
     // và user chưa bỏ qua bản đó.
     setTimeout(() => promptForUpdate(false).catch(console.error), 8000);
   } catch (error) { managerStarted = false; throw error; }
 }function createWindow() {
-  win = new BrowserWindow({ width: 1360, height: 900, minWidth: 1020, minHeight: 700, backgroundColor: '#f1f6f9', show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win = new BrowserWindow({ width: 1360, height: 900, minWidth: 1020, minHeight: 700, backgroundColor: '#f1f6f9', show: false, icon: path.join(__dirname, 'assets', 'gumballz-ai-logo.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win.on('closed', () => { if (updatePromptResolver) { const resolve = updatePromptResolver; updatePromptResolver = null; resolve('later'); } });
   win.loadFile(path.join(__dirname, 'index.html'));
   // Bấm dấu X thì ẩn xuống khay hệ thống thay vì tắt hẳn, để lịch đăng vẫn chạy.
   // Chỉ thoát thật khi chọn Thoát trong menu khay hệ thống.
@@ -235,8 +263,22 @@ async function startManager() {
   });
 }
 
-// Hỏi user cập nhật khi có bản mới, hoặc bỏ qua riêng phiên bản đó.
-// manual=true: hiện cả thông báo khi đã là bản mới nhất / khi đã bỏ qua bản mới.
+// Hộp thoại update trong app: main gửi sự kiện cho renderer hiện modal,
+// renderer trả lựa chọn qua IPC 'update:respond'. Cửa sổ đang ẩn (chạy
+// nền dưới khay) thì dùng dialog hệ thống như trước để user vẫn thấy.
+let updatePromptResolver = null;
+function askUpdateInApp(data) {
+  return new Promise(resolve => {
+    updatePromptResolver = resolve;
+    if (win && !win.isDestroyed()) win.webContents.send('update:available', data);
+    else { updatePromptResolver = null; resolve('later'); }
+  });
+}
+ipcMain.handle('update:respond', (_event, choice) => {
+  if (updatePromptResolver) { const resolve = updatePromptResolver; updatePromptResolver = null; resolve(['update', 'skip', 'later'].includes(choice) ? choice : 'later'); }
+  return true;
+});
+
 async function promptForUpdate(manual = false) {
   if (!win || win.isDestroyed()) return { checked: false };
   const result = await updateCheck.checkForUpdate({ currentVersion: app.getVersion(), userDataDir: app.getPath('userData') });
@@ -245,16 +287,22 @@ async function promptForUpdate(manual = false) {
     return { ...result, action: 'error' };
   }
   if (!result.updateAvailable) return { ...result, action: result.skipped ? 'skipped-version' : 'up-to-date' };
-  const choice = await dialog.showMessageBox(win, {
-    type: 'info',
-    title: 'Có bản cập nhật mới',
-    message: `GumballZ TikTok Shop Manager ${result.latestVersion} đã có (bạn đang dùng ${result.currentVersion}).`,
-    detail: 'Bấm Cập nhật ngay để tải bản cài đặt mới, hoặc Bỏ qua phiên bản này để app không hỏi lại cho bản này nữa.',
-    buttons: ['Cập nhật ngay', 'Bỏ qua phiên bản này', 'Để sau'],
-    defaultId: 0,
-    cancelId: 2
-  });
-  if (choice.response === 0) {
+  let response = 'later';
+  if (win.isVisible()) {
+    response = await askUpdateInApp({ currentVersion: result.currentVersion, latestVersion: result.latestVersion, releaseNotes: result.releaseNotes || '' });
+  } else {
+    const choice = await dialog.showMessageBox(win, {
+      type: 'info',
+      title: 'Có bản cập nhật mới',
+      message: `GumballZ TikTok Shop Manager ${result.latestVersion} đã có (bạn đang dùng ${result.currentVersion}).`,
+      detail: 'Bấm Cập nhật ngay để tải bản cài đặt mới, hoặc Bỏ qua phiên bản này để app không hỏi lại cho bản này nữa.',
+      buttons: ['Cập nhật ngay', 'Bỏ qua phiên bản này', 'Để sau'],
+      defaultId: 0,
+      cancelId: 2
+    });
+    response = choice.response === 0 ? 'update' : choice.response === 1 ? 'skip' : 'later';
+  }
+  if (response === 'update') {
     // Tự tải file cài đặt về, không cần user vào repo tải tay. Chỉ chấp nhận
     // link tải release của GitHub; không có file .exe thì mở trang release.
     if (!result.downloadUrl) {
@@ -269,11 +317,14 @@ async function promptForUpdate(manual = false) {
     }
     if (win && !win.isDestroyed()) win.webContents.send('update:progress', { phase: 'started', version: result.latestVersion });
     try {
+      // Hỏi user chọn nơi lưu file cài đặt thay vì tự ghi vào Downloads.
       const fileName = `GumballZ-TikTok-Shop-Manager-Setup-${result.latestVersion}.exe`;
+      const save = await dialog.showSaveDialog(win, { title: 'Chọn nơi lưu file cài đặt', defaultPath: path.join(app.getPath('downloads'), fileName), filters: [{ name: 'Windows Installer', extensions: ['exe'] }] });
+      if (save.canceled || !save.filePath) return { ...result, action: 'later' };
       const { filePath } = await updateCheck.downloadUpdateFile({
         url: result.downloadUrl,
-        destDir: app.getPath('downloads'),
-        fileName,
+        destDir: path.dirname(save.filePath),
+        fileName: path.basename(save.filePath),
         onProgress: ({ received, total }) => { if (win && !win.isDestroyed()) win.setProgressBar(total > 0 ? received / total : 0); }
       });
       if (win && !win.isDestroyed()) win.setProgressBar(-1);
@@ -301,7 +352,7 @@ async function promptForUpdate(manual = false) {
       return { ...result, action: 'error', error: error.message };
     }
   }
-  if (choice.response === 1) {
+  if (response === 'skip') {
     updateCheck.saveSkippedVersion(app.getPath('userData'), result.latestVersion);
     return { ...result, action: 'skipped' };
   }
@@ -310,7 +361,7 @@ async function promptForUpdate(manual = false) {
 
 ipcMain.handle('update:check', async () => {
   const result = await promptForUpdate(true);
-  return { action: result.action || '', latestVersion: result.latestVersion || '', currentVersion: result.currentVersion || app.getVersion(), error: result.error || '', skipped: Boolean(result.skipped) };
+  return { action: result.action || '', latestVersion: result.latestVersion || '', currentVersion: result.currentVersion || app.getVersion(), error: result.error || '', skipped: Boolean(result.skipped), filePath: result.filePath || '' };
 });
 
 ipcMain.handle('snapshot:get', () => snapshot());
@@ -381,10 +432,11 @@ ipcMain.handle('license:status', () => license.checkSavedLicense(app.getPath('us
 ipcMain.handle('license:activate', async (_event, key) => {
   const result = license.activateAndSaveLicense(app.getPath('userData'), String(key || '').trim());
   if (result.valid) {
+    licenseExpiredNotified = false;
     try { await startManager(); if (activationWindow && !activationWindow.isDestroyed()) activationWindow.close(); }
     catch (error) { return { valid: false, reason: `License accepted, but the manager could not start: ${error.message}` }; }
   }
-  return { valid: Boolean(result.valid), reason: result.reason || '', plan: result.plan || '' };
+  return { valid: Boolean(result.valid), reason: result.reason || '', plan: result.plan || '', expiresAt: result.expiresAt || 0 };
 });
 ipcMain.handle('license:copy-machine-id', (_event, value) => { clipboard.writeText(String(value || license.getMachineId())); return true; });
 ipcMain.handle('external:open', async (_event, value) => {
@@ -397,4 +449,4 @@ app.whenReady().then(async () => {
   else createActivationWindow();
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !tray) app.quit(); });
-app.on('before-quit', () => { if (schedulerTimer) clearInterval(schedulerTimer); if (callbackServer) callbackServer.close(); });
+app.on('before-quit', () => { if (schedulerTimer) clearInterval(schedulerTimer); if (licenseTimer) clearInterval(licenseTimer); if (callbackServer) callbackServer.close(); });

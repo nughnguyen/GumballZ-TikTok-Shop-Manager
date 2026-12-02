@@ -1,6 +1,6 @@
 'use strict';
 const api = window.shopManager;
-let state = { accounts: [], jobs: [], settings: {} };
+let state = { accounts: [], jobs: [], settings: {}, license: {} };
 let pickedFiles = [];
 let selectedAccounts = new Set();
 const productCache = new Map();
@@ -42,13 +42,38 @@ function renderSettings() {
   if(state.settings.appKey)$('#appKey').value=state.settings.appKey;
   if($('#autoStart'))$('#autoStart').checked=state.settings.autoStart!==false;
 }
-async function refresh() { state=await api.getSnapshot();renderAccounts();renderJobs();renderSettings(); }
+async function refresh() { state=await api.getSnapshot();renderAccounts();renderJobs();renderSettings();renderLicense(); }
+// Đếm ngược thời gian còn lại của key dùng thử, cập nhật mỗi 30 giây.
+// Key vĩnh viễn thì hiện "Bản quyền vĩnh viễn".
+function renderLicense(){
+  const pill=$('#licensePill'); if(!pill) return;
+  const lic=state.license||{};
+  if(!lic.valid){pill.textContent='Chưa kích hoạt';return;}
+  if(!lic.expiresAt){pill.textContent='Bản quyền vĩnh viễn';return;}
+  const left=Number(lic.expiresAt)-Date.now();
+  if(left<=0){pill.textContent='Key đã hết hạn';return;}
+  const mins=Math.floor(left/60000);const h=Math.floor(mins/60);const m=mins%60;
+  pill.textContent=h>0?`Dùng thử còn ${h}h${String(m).padStart(2,'0')}p`:`Dùng thử còn ${m}p`;
+}
+setInterval(renderLicense,30000);
 $('#settingsForm').onsubmit=async event=>{event.preventDefault();try{await api.saveSettings({appKey:$('#appKey').value,appSecret:$('#appSecret').value});$('#appSecret').value='';await refresh();toast('Đã lưu cấu hình mã hóa trên máy này.');}catch(e){toast(e.message,true);}};
 $('#connectBtn').onclick=async()=>{try{const message=await api.connectCreator();toast(message);}catch(e){toast(e.message,true);}};
 $('#settingsForm').onsubmit=async event=>{event.preventDefault();try{await api.saveSettings({appKey:$('#appKey').value,appSecret:$('#appSecret').value,proxyUrl:$('#proxyUrl').value,autoStart:$('#autoStart').checked});$('#appSecret').value='';$('#proxyUrl').value='';await refresh();toast('Settings saved. Proxy settings are encrypted on this device.');}catch(e){toast(e.message,true);}};
 $('#clearProxyBtn').onclick=async()=>{try{await api.saveSettings({appKey:$('#appKey').value,clearProxy:true});$('#proxyUrl').value='';await refresh();toast('Proxy removed; direct connection is active.');}catch(e){toast(e.message,true);}};
 $('#copyDonateAccount').onclick=async()=>{try{await api.copyMachineId('0388205003');toast('Đã sao chép số tài khoản OCB.');}catch(e){toast(e.message,true);}};
-$('#checkUpdateBtn').onclick=async()=>{try{const r=await api.checkForUpdates();if(r.error)toast(r.error,true);else if(r.action==='update')toast(`Đang mở trang tải bản ${r.latestVersion}.`);else if(r.action==='installing')toast(`Đang cài đặt bản ${r.latestVersion}, app sẽ tự mở lại.`);else if(r.action==='downloaded')toast(`Đã tải xong bản ${r.latestVersion}, file ở thư mục Downloads.`);else if(r.action==='skipped')toast(`Đã bỏ qua phiên bản ${r.latestVersion}.`);else if(r.skipped)toast(`Đã có bản ${r.latestVersion} nhưng bạn đã chọn bỏ qua.`);else toast(`Bạn đang dùng bản mới nhất (${r.currentVersion}).`);}catch(e){toast(e.message,true);}};
+$('#checkUpdateBtn').onclick=async()=>{try{const r=await api.checkForUpdates();if(r.error)toast(r.error,true);else if(r.action==='update')toast(`Đang mở trang tải bản ${r.latestVersion}.`);else if(r.action==='installing')toast(`Đang cài đặt bản ${r.latestVersion}, app sẽ tự mở lại.`);else if(r.action==='downloaded')toast(`Đã tải xong bản ${r.latestVersion}, file lưu ở ${r.filePath||'thư mục bạn đã chọn'}.`);else if(r.action==='skipped')toast(`Đã bỏ qua phiên bản ${r.latestVersion}.`);else if(r.skipped)toast(`Đã có bản ${r.latestVersion} nhưng bạn đã chọn bỏ qua.`);else toast(`Bạn đang dùng bản mới nhất (${r.currentVersion}).`);}catch(e){toast(e.message,true);}};
+// Hộp thoại cập nhật trong app (logo + phiên bản + ghi chú release).
+api.onUpdateAvailable(data=>{
+  $('#updateCurrent').textContent=data.currentVersion||'';
+  $('#updateLatest').textContent=data.latestVersion||'';
+  const notes=$('#updateNotes');
+  if(data.releaseNotes){notes.textContent=data.releaseNotes;notes.hidden=false;}else notes.hidden=true;
+  $('#updateModal').hidden=false;
+});
+function respondUpdate(choice){$('#updateModal').hidden=true;api.respondUpdate(choice).catch(e=>toast(e.message,true));}
+$('#updateNowBtn').onclick=()=>respondUpdate('update');
+$('#updateSkipBtn').onclick=()=>respondUpdate('skip');
+$('#updateLaterBtn').onclick=()=>respondUpdate('later');
 api.onUpdateProgress(data=>{if(data.phase==='started')toast(`Đang tải bản ${data.version}, xem tiến trình trên thanh taskbar.`);});
 document.querySelectorAll('[data-support-url]').forEach(button=>button.onclick=async()=>{try{await api.openExternal(button.dataset.supportUrl);}catch(e){toast(e.message,true);}});
 $('#refreshBtn').onclick=$('#reloadBtn').onclick=()=>refresh().catch(e=>toast(e.message,true));

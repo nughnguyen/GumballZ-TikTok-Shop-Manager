@@ -26,7 +26,7 @@
   document.querySelector('#activate').onclick = async () => {
     const key = document.querySelector('#licenseKey').value.trim();
     if (!key) return show('Nhập key GumballZ-TT- để tiếp tục.');
-    try { const result = await bridge.activateLicense(key); show(result.valid ? 'Kích hoạt thành công, đang mở ứng dụng.' : (result.reason || 'Key không hợp lệ.'), Boolean(result.valid)); }
+    try { const result = await bridge.activateLicense(key); if (result.valid) { const extra = result.expiresAt ? ` Dùng thử đến ${new Date(Number(result.expiresAt)).toLocaleString('vi-VN')}.` : ''; show(`Kích hoạt thành công.${extra} Đang mở ứng dụng.`, true); } else show(result.reason || 'Key không hợp lệ.'); }
     catch (error) { show(`Kích hoạt thất bại: ${error.message}`); }
   };
 })();

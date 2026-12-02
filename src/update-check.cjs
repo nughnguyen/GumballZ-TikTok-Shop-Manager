@@ -77,7 +77,7 @@ async function checkForUpdate({ currentVersion, userDataDir, apiUrl = process.en
   const cleanCurrent = String(currentVersion || '').replace(/^[vV]/, '');
   if (compareVersions(latestVersion, cleanCurrent) <= 0) return { updateAvailable: false, latestVersion, currentVersion: cleanCurrent, downloadUrl };
   if (skipped && compareVersions(latestVersion, skipped) === 0) return { updateAvailable: false, skipped: true, latestVersion, currentVersion: cleanCurrent, downloadUrl };
-  return { updateAvailable: true, latestVersion, currentVersion: cleanCurrent, downloadUrl, releaseUrl: release.html_url || '' };
+  return { updateAvailable: true, latestVersion, currentVersion: cleanCurrent, downloadUrl, releaseUrl: release.html_url || '', releaseNotes: String(release.body || '').slice(0, 800) };
 }
 
 // Tải file cài đặt .exe về máy (luồng stream, không giữ cả file trong RAM).

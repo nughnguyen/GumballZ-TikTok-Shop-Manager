@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('shopManager', {
   getMachineId: () => ipcRenderer.invoke('license:machine-id'),
   getPurchaseCode: () => ipcRenderer.invoke('license:purchase-code'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  onUpdateAvailable: callback => ipcRenderer.on('update:available', (_event, data) => callback(data)),
+  respondUpdate: choice => ipcRenderer.invoke('update:respond', choice),
   onUpdateProgress: callback => ipcRenderer.on('update:progress', (_event, data) => callback(data)),
   getLicenseStatus: () => ipcRenderer.invoke('license:status'),
   activateLicense: key => ipcRenderer.invoke('license:activate', key),

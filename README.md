@@ -10,9 +10,11 @@ The activation window shows a fixed-price OCB VietQR at the top: exactly **299.0
 
 After activation, the any-amount OCB donate QR sits at the very bottom of the main window, together with support contacts (Zalo Admin 0388205003, Discord, Telegram).
 
+Trial keys: run `license-issuer/Issue-Trial-Key.cmd`, enter the customer's Machine ID, and the key works for 2 hours, then expires by itself. The app shows the remaining trial time at the top right of the main window and locks itself back to the activation screen when the trial expires (the posting schedule stops too). Entering a new key resumes normal use. The same issuer also supports other hour or day limits: `node license-issuer/issue-key.cjs <MachineID> "Customer" 0 2` (days, hours — use only one).
+
 ## Updates
 
-Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it asks whether to update now or skip that version (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again). Choosing update downloads the installer straight into the user's Downloads folder — no need to visit the repository — shows progress on the Windows taskbar, then offers to install silently right away (the app quits and the installer runs with `/S`). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
+Every push to `main` builds the Windows installer in GitHub Actions (`.github/workflows/build-exe.yml`) and publishes it as a GitHub Release tagged `v0.1.<build number>`; the installer is also kept as a workflow artifact for 30 days. On startup the app checks the latest release: if a newer version exists it shows an in-app update dialog with the app logo, the current and new version numbers, and the release notes, with buttons to update now, skip that version, or ask later (a skipped version is stored in `update-skip.json` under the app's userData folder and is not asked about again; if the window is hidden in the system tray, the system dialog is used instead). Choosing update opens a save dialog to pick where the installer file goes, downloads it there — no need to visit the repository — shows progress on the Windows taskbar, then offers to install silently right away (the app quits and the installer runs with `/S`). Use **Kiểm tra cập nhật** at the bottom of the main window to check manually.
 
 Note: the repository is currently private, so the anonymous GitHub Releases check only works once the repository is public; until then the check reports that it cannot reach the update server.
 
@@ -61,6 +63,8 @@ TikTok controls which apps/scopes/markets are approved. The app cannot grant its
 This export includes the app source, static assets, package manifests, run/build scripts, and license issuer code. It excludes `.exe` installers, `node_modules`, `dist/`, and signing `.pem` files.
 
 Requires Windows and Node.js 22 or newer. Run `Run-Manager.cmd` to install dependencies and start the app, or `Build-Manager.cmd` to create an installer in `dist/`.
+
+The app icon comes from `src/assets/gumballz-ai-logo.png`: `npm run dist` first generates `src/assets/icon.ico` from it (`scripts/build-icon.cjs`, `png-to-ico` devDependency) and uses it for the installer and the installed `.exe`; the same PNG is the window and tray icon. The `.ico` is generated at build time and is not committed.
 
 The existing `private-key.pem` is deliberately not included. Restore it from your secure backup to `license-issuer/private-key.pem` when issuing keys for this embedded public key. Do not run `license-issuer/init-keys.cjs` for an app already in use: it replaces the embedded public key and breaks compatibility with existing keys unless the server and every app build are updated together. Never commit `.pem` files.
 
