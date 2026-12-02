@@ -205,7 +205,15 @@ function renderAiSettings() {
   $('#aiBaseUrlRow').hidden=($('#aiProvider').value!=='openai');
   $('#aiKeyState').textContent=s.aiConfigured?'Đã lưu key (để trống để giữ key cũ).':'Chưa lưu key.';
 }
-async function refresh() { state=await api.getSnapshot(); renderAccounts(); renderJobs(); renderSettings(); renderLicense(); renderProgress(); renderAiSettings(); }
+function renderBrowserInfo() {
+  const el = $('#browserInfo'); if (!el) return;
+  const b = state.settings.browser;
+  const cb = state.settings.callbackOk === false ? `<br><span class="warn">⚠ Máy chủ ủy quyền không mở được: ${esc(state.settings.callbackError || '')}</span>` : '';
+  el.innerHTML = b
+    ? `Trình duyệt: <b>${esc(b.name)}</b> · <span class="mono">${esc(b.path)}</span>${cb}`
+    : `Trình duyệt: <b>không tìm thấy Chrome/Cốc Cốc</b> — app sẽ mở trang đăng nhập bằng trình duyệt mặc định của máy (không tách hồ sơ riêng được).${cb}`;
+}
+async function refresh() { state=await api.getSnapshot(); renderAccounts(); renderJobs(); renderSettings(); renderLicense(); renderProgress(); renderAiSettings(); renderBrowserInfo(); }
 function updateBulkBar() {
   $('#selectedCount').textContent=selectedJobs.size?`Đã chọn ${selectedJobs.size} video`:'';
   const boxes=[...document.querySelectorAll('[data-job-check]')];

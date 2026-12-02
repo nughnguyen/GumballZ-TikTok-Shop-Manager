@@ -5,7 +5,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fsSync = require('fs');
 const { TikTokShopClient } = require('./tiktok-shop-api.cjs');
 const license = require('./gumballz-license.cjs');
@@ -23,6 +23,16 @@ let appQuitting = false;
 const oauthStates = new Map();
 const allocatedChromeSlots = new Set();
 let schedulerTimer = null;
+
+// Chỉ cho chạy 1 bản app cùng lúc: bản thứ 2 tự thoát để không tranh cổng
+// ủy quyền 42879 và file dữ liệu với bản đang chạy (bản cũ còn nằm dưới
+// khay hệ thống mà mở thêm bản mới là trường hợp hay gặp nhất).
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) { app.quit(); }
+app.on('second-instance', () => {
+  if (activationWindow && !activationWindow.isDestroyed()) { activationWindow.show(); activationWindow.focus(); return; }
+  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+});
 let licenseTimer = null;
 let licenseExpiredNotified = false;
 let managerStarted = false;
@@ -73,7 +83,7 @@ async function ensureFreshToken(account) {
 function client(account) { return apiFor(account).client; }
 function updateJob(id, values) { const job = db.jobs.find(item => item.id === id); if (!job) return; Object.assign(job, values, { updatedAt: Date.now() }); saveDb().catch(console.error); sendSnapshot(); }
 function sendSnapshot() { if (win && !win.isDestroyed()) win.webContents.send('data:changed', snapshot()); }
-function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher), pendingChromeProfiles: db.settings.pendingChromeProfiles || [] }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
+function snapshot() { const lic = license.checkSavedLicense(app.getPath('userData')); return { settings: { appKey: db.settings.appKey || '', configured: Boolean(db.settings.appKey && db.settings.secretCipher), proxyConfigured: Boolean(db.settings.proxyEnabled), autoStart: db.settings.autoStart !== false, aiProvider: db.settings.aiProvider || 'gemini', aiModel: db.settings.aiModel || 'gemini-2.0-flash', aiBaseUrl: db.settings.aiBaseUrl || '', aiConfigured: Boolean(db.settings.aiKeyCipher), pendingChromeProfiles: db.settings.pendingChromeProfiles || [], browser: getBrowserExe(), callbackOk: !callbackServerError, callbackError: callbackServerError || '' }, accounts: db.accounts.map(safeAccount), jobs: [...db.jobs].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)), license: { valid: Boolean(lic.valid), plan: lic.plan || '', expiresAt: lic.expiresAt || 0 } }; }
 function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch (_e) { /* thông báo là phụ, không được làm hỏng lịch đăng */ }
 }
@@ -242,6 +252,7 @@ async function tick() {
     publishJob(job).catch(error => updateJob(job.id, { status: job.publishAttempted ? 'needs_review' : 'failed', message: error.message })).finally(() => { activeJobs.delete(job.id); activeAccounts.delete(job.accountId); });
   }
 }
+let callbackServerError = '';
 function startCallbackServer() {
   callbackServer = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${CALLBACK_PORT}`);
@@ -267,17 +278,67 @@ function startCallbackServer() {
       sendSnapshot();
     } catch (error) { res.writeHead(400, { 'content-type':'text/html; charset=utf-8' }); res.end(`<h2>Authorization failed</h2><p>${String(error.message).replace(/[<>]/g,'')}</p>`); }
   });
+  // Cổng bị chiếm (thường do 1 bản app khác còn chạy) thì KHÔNG được crash
+  // app: ghi lại lỗi để giao diện cảnh báo, ủy quyền sẽ không nhận callback.
+  callbackServer.on('error', error => {
+    callbackServerError = error.code === 'EADDRINUSE'
+      ? `Cổng ${CALLBACK_PORT} đang bị 1 bản app khác (hoặc chương trình khác) chiếm. Tắt bản app kia rồi mở lại app này thì ủy quyền mới chạy được.`
+      : `Không mở được máy chủ ủy quyền trên cổng ${CALLBACK_PORT}: ${error.message}`;
+    console.error('[callback-server]', callbackServerError);
+  });
   callbackServer.listen(CALLBACK_PORT, '127.0.0.1');
 }
-function findChromeExe() {
-  if (process.platform !== 'win32') return null;
-  const candidates = [
-    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe')
-  ].filter(Boolean);
-  return candidates.find(candidate => fsSync.existsSync(candidate)) || null;
+// Danh sách đường dẫn trình duyệt theo hệ điều hành (hàm thuần để test được).
+function browserCandidates(platform, env) {
+  if (platform !== 'win32') return { chrome: [], coccoc: [] };
+  const pf = env.PROGRAMFILES || 'C:\\Program Files';
+  const pf86 = env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+  const la = env.LOCALAPPDATA || '';
+  return {
+    chrome: [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(la, 'Google', 'Chrome', 'Application', 'chrome.exe')
+    ],
+    coccoc: [
+      path.join(pf, 'CocCoc', 'Browser', 'Application', 'browser.exe'),
+      path.join(pf86, 'CocCoc', 'Browser', 'Application', 'browser.exe'),
+      path.join(la, 'CocCoc', 'Browser', 'Application', 'browser.exe')
+    ]
+  };
 }
+function runQuiet(cmd, args) {
+  try { return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim(); } catch { return ''; }
+}
+function findFirstExisting(candidates, exists) {
+  for (const c of candidates) { if (c && exists(c)) return c; }
+  return null;
+}
+// Tìm trình duyệt Chromium để mở cửa sổ đăng nhập/ủy quyền.
+// Thứ tự: biến môi trường GZTT_CHROME_EXE (để test / dùng trình duyệt khác)
+// → Chrome ở các đường dẫn thường gặp → `where chrome` → registry App Paths
+// → Cốc Cốc (cũng là Chromium, hỗ trợ --user-data-dir như Chrome).
+function findBrowserExe() {
+  if (process.env.GZTT_CHROME_EXE) return { name: 'Chrome (tùy chỉnh)', path: process.env.GZTT_CHROME_EXE };
+  if (process.platform !== 'win32') return null;
+  const candidates = browserCandidates(process.platform, process.env);
+  let found = findFirstExisting(candidates.chrome, fsSync.existsSync);
+  if (found) return { name: 'Google Chrome', path: found };
+  const wherePath = runQuiet('where.exe', ['chrome.exe']).split(/\r?\n/).map(s => s.trim()).find(Boolean);
+  if (wherePath && fsSync.existsSync(wherePath)) return { name: 'Google Chrome', path: wherePath };
+  for (const hive of ['HKLM', 'HKCU']) {
+    const reg = runQuiet('reg.exe', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe`, '/ve']);
+    const m = reg.match(/REG_SZ\s+(.+)/);
+    if (m && fsSync.existsSync(m[1].trim())) return { name: 'Google Chrome', path: m[1].trim() };
+  }
+  found = findFirstExisting(candidates.coccoc, fsSync.existsSync);
+  if (found) return { name: 'Cốc Cốc', path: found };
+  return null;
+}
+let browserCache = { done: false, value: null };
+function getBrowserExe() { if (!browserCache.done) { browserCache.done = true; browserCache.value = findBrowserExe(); } return browserCache.value; }
+function browserProcessName() { const b = getBrowserExe(); if (!b) return 'chrome.exe'; return b.path.toLowerCase().endsWith('browser.exe') ? 'browser.exe' : 'chrome.exe'; }
+function findChromeExe() { const b = getBrowserExe(); return b ? b.path : null; }
 // Mỗi tài khoản đăng nhập nhiều tab dùng 1 hồ sơ Chrome riêng (thư mục
 // user-data riêng dưới userData của app) để phiên TikTok không lẫn nhau.
 // Slot được cấp phát trong bộ nhớ để 2 cửa sổ mở cùng lúc không trùng nhau.
@@ -310,24 +371,38 @@ function singleWindowRect() {
   const w = Math.min(520, workArea.width), h = Math.min(640, workArea.height);
   return { x: workArea.x + Math.max(0, Math.floor((workArea.width - w) / 2)), y: workArea.y + Math.max(0, Math.floor((workArea.height - h) / 2)), w, h };
 }
+// Mở 1 cửa sổ trình duyệt. Không báo thành công giả: chờ tối đa ~1,2 giây
+// để chắc trình duyệt còn sống; nếu nó thoát ngay (lỗi profile, thiếu file,
+// bị chặn...) thì báo lỗi kèm mã thoát và đường dẫn exe để biết đường sửa.
+function spawnBrowser(exe, args) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    const timer = setTimeout(() => {
+      if (settled) return; settled = true;
+      child.unref();
+      resolve();
+    }, 1200);
+    child.once('error', error => { if (settled) return; settled = true; clearTimeout(timer); reject(new Error(`Không mở được trình duyệt (${exe}): ${error.message}`)); });
+    child.once('exit', (code, signal) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      reject(new Error(`Trình duyệt đã thoát ngay sau khi mở (mã ${code ?? signal}). Đường dẫn: ${exe}. Thử tắt hết cửa sổ trình duyệt đang chạy rồi mở lại, hoặc cài đặt lại trình duyệt.`));
+    });
+  });
+}
 async function launchChromeProfile({ slot, url, rect }) {
-  const chrome = findChromeExe();
-  if (!chrome) { await shell.openExternal(url); return 'Không tìm thấy Chrome trên máy, đã mở trang ủy quyền trên trình duyệt mặc định.'; }
+  const browser = getBrowserExe();
+  if (!browser) { await shell.openExternal(url); return 'Không tìm thấy Chrome/Cốc Cốc trên máy, đã mở trang ủy quyền trên trình duyệt mặc định.'; }
   const args = [`--user-data-dir=${chromeUserDataDir(slot)}`, '--no-first-run', '--no-default-browser-check'];
   if (rect) args.push(`--window-size=${rect.w},${rect.h}`, `--window-position=${rect.x},${rect.y}`);
   args.push('--new-window', url);
-  await new Promise((resolve, reject) => {
-    const child = spawn(chrome, args, { detached: true, stdio: 'ignore', windowsHide: true });
-    child.once('error', reject);
-    child.once('spawn', resolve);
-    child.unref();
-  });
-  return `Đã mở Chrome (hồ sơ ${slot}).`;
+  await spawnBrowser(browser.path, args);
+  return `Đã mở ${browser.name} (hồ sơ ${slot}).`;
 }
 // Sắp xếp lại các cửa sổ Chrome đang mở của app: tìm tiến trình chrome.exe
 // có dòng lệnh chứa đúng thư mục hồ sơ của app, rồi dời cửa sổ chính của nó
 // về vị trí trong lưới bằng Win32 API (qua PowerShell).
-const ARRANGE_CHROME_PS = `
+const ARRANGE_CHROME_PS = (procName) => `
 param([string]$JsonPath)
 $items = Get-Content -Raw $JsonPath | ConvertFrom-Json
 Add-Type -TypeDefinition @"
@@ -341,7 +416,7 @@ public static class Win32 {
 $results = @()
 foreach ($item in $items) {
   $moved = $false
-  $procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($item.dir) }
+  $procs = Get-CimInstance Win32_Process -Filter "Name='${procName}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($item.dir) }
   foreach ($p in $procs) {
     $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
     if ($gp -and $gp.MainWindowHandle -ne 0) {
@@ -360,7 +435,7 @@ async function arrangeChromeWindows(items) {
   const jsonPath = path.join(os.tmpdir(), `${tag}.json`);
   const psPath = path.join(os.tmpdir(), `${tag}.ps1`);
   fsSync.writeFileSync(jsonPath, JSON.stringify(items), 'utf8');
-  fsSync.writeFileSync(psPath, ARRANGE_CHROME_PS, 'utf8');
+  fsSync.writeFileSync(psPath, ARRANGE_CHROME_PS(browserProcessName()), 'utf8');
   try {
     const stdout = await new Promise((resolve, reject) => {
       let out = '', err = '';
@@ -379,15 +454,10 @@ async function arrangeChromeWindows(items) {
   }
 }
 async function openAuthorizationTab(url) {
-  const chrome = findChromeExe();
-  if (chrome) {
-    await new Promise((resolve, reject) => {
-      const child = spawn(chrome, ['--new-tab', url], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.once('error', reject);
-      child.once('spawn', resolve);
-      child.unref();
-    });
-    return 'Đã mở tab đăng nhập/ủy quyền TikTok Shop trong Chrome. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
+  const browser = getBrowserExe();
+  if (browser) {
+    await spawnBrowser(browser.path, ['--new-tab', url]);
+    return `Đã mở tab đăng nhập/ủy quyền TikTok Shop trong ${browser.name}. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.`;
   }
   await shell.openExternal(url);
   return 'Đã mở trang đăng nhập/ủy quyền TikTok Shop trong trình duyệt mặc định. Sau khi xác nhận quyền, tài khoản sẽ tự lưu vào app.';
@@ -595,20 +665,27 @@ ipcMain.handle('creator:connectMany', async (_e, count) => {
   const opened = [];
   const rects = computeTile(n);
   if (!db.settings.appKey || !db.settings.secretCipher) {
+    const added = [];
     for (let i = 0; i < n; i++) {
       const slot = allocateChromeSlot();
-      pending.push(slot);
-      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[i] }); opened.push(slot); }
-      catch (error) { throw new Error(`Could not open Chrome for ${slot}: ${error.message}`); }
+      try { await launchChromeProfile({ slot, url: 'https://www.tiktok.com/login', rect: rects[i] }); opened.push(slot); added.push(slot); }
+      catch (error) {
+        // Chỉ lưu các slot đã mở thành công; slot lỗi không được ghi vào
+        // danh sách chờ (trước đây push trước khi mở nên slot lỗi vẫn hiện).
+        if (added.length) { db.settings.pendingChromeProfiles = [...pending, ...added]; await saveDb(); sendSnapshot(); }
+        throw new Error(`Could not open Chrome for ${slot}: ${error.message}`);
+      }
     }
-    db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+    db.settings.pendingChromeProfiles = [...pending, ...added]; await saveDb(); sendSnapshot();
     return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn vào trang đăng nhập TikTok (${opened.join(', ')}). Đăng nhập từng tài khoản xong, lưu App Key/Secret ở tab ⑤ Cài đặt rồi bấm “Hoàn tất ủy quyền” để app lấy token cho các tài khoản này.`;
   }
   // Có key: dùng lại các hồ sơ đã đăng nhập trước, còn thiếu thì mở hồ sơ mới.
-  const reuse = pending.splice(0, n);
+  // Chỉ trừ các slot khỏi danh sách chờ SAU khi mở xong (lỗi giữa chừng thì
+  // danh sách giữ nguyên để bấm lại được, không mất slot).
+  const reuse = pending.slice(0, n);
   for (const slot of reuse) { await openAuthInProfile(slot); opened.push(slot); }
   for (let i = opened.length; i < n; i++) { const slot = allocateChromeSlot(); await openAuthInProfile(slot); opened.push(slot); }
-  db.settings.pendingChromeProfiles = pending; await saveDb(); sendSnapshot();
+  db.settings.pendingChromeProfiles = pending.slice(n); await saveDb(); sendSnapshot();
   return `Đã mở ${opened.length} cửa sổ Chrome nhỏ xếp gọn, mỗi cửa sổ 1 hồ sơ riêng (${opened.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app kèm hồ sơ Chrome của nó.`;
 });
 // Hoàn tất ủy quyền cho các hồ sơ Chrome đã đăng nhập TikTok trước đó.
@@ -619,8 +696,10 @@ ipcMain.handle('creator:completePendingAuth', async () => {
   const pending = Array.isArray(db.settings.pendingChromeProfiles) ? db.settings.pendingChromeProfiles : [];
   if (!pending.length) return 'Không có hồ sơ Chrome nào đang chờ ủy quyền.';
   const slots = [...pending];
-  db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
   for (const slot of slots) await openAuthInProfile(slot);
+  // Chỉ xóa danh sách chờ sau khi mở xong tất cả (lỗi giữa chừng thì giữ
+  // nguyên để bấm lại được).
+  db.settings.pendingChromeProfiles = []; await saveDb(); sendSnapshot();
   return `Đã mở trang ủy quyền TikTok Shop trên ${slots.length} hồ sơ Chrome (${slots.join(', ')}). Bấm ủy quyền trên từng tab; tài khoản sẽ tự lưu vào app.`;
 });
 // Sắp xếp lại các cửa sổ Chrome đang mở của app thành lưới nhỏ gọn.
